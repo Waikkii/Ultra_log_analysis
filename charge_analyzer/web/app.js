@@ -103,8 +103,8 @@
         table.prepend(columns);
     }
 
-    function addSourceRow(body, width) {
-        const row = body.insertRow();
+    function makeSourceRow(width) {
+        const row = element("tr");
         const cells = [];
         for (let index = 0; index < width; index += 1) {
             const cell = element(index === 0 ? "th" : "td");
@@ -132,11 +132,12 @@
         return row;
     }
 
-    function sourceWindow(source, chunks, first, count) {
-        if (!source.chunk_ids) return source.rows.slice(first, first + count);
+    function sourceWindow(source, chunks, first, after, cachePadding) {
+        if (!source.chunk_ids) return source.rows.slice(first, after);
+        if (first === after) return [];
         const {chunk_size: size, chunk_ids: ids} = source;
-        const start = Math.floor(first / size);
-        const end = Math.floor((first + count - 1) / size);
+        const start = Math.floor(Math.max(0, first - cachePadding) / size);
+        const end = Math.floor((Math.min(source.row_count, after + cachePadding) - 1) / size);
         for (const index of chunks.keys()) {
             if (index < start || index > end) chunks.delete(index);
         }
@@ -146,7 +147,7 @@
                 chunks.set(index, JSON.parse(payload.textContent));
             }
         }
-        return Array.from({length: count}, (_, offset) => {
+        return Array.from({length: after - first}, (_, offset) => {
             const row = first + offset;
             const values = chunks.get(Math.floor(row / size))[row % size];
             if (!Array.isArray(values)) throw new Error("Invalid source preview row");
@@ -161,18 +162,23 @@
         const style = getComputedStyle(content);
         const height = Number.parseFloat(style.getPropertyValue("--source-row-height"));
         const maxHeight = Number.parseFloat(style.getPropertyValue("--source-preview-max-height"));
-        const overscan = chunked ? 4 : 8;
-        const poolSize = Math.min(rowCount, Math.ceil(maxHeight / height) + 1 + 2 * overscan);
+        const preferredOverscan = chunked ? 24 : 20;
+        const viewportCapacity = Math.ceil(maxHeight / height) + 1;
+        const rowsWithinBudget = Math.floor(6000 / source.headers.length);
+        const overscanWithinBudget = Math.floor((rowsWithinBudget - viewportCapacity) / 2);
+        const overscan = Math.min(preferredOverscan, Math.max(0, overscanWithinBudget));
+        const cachePadding = 2 * preferredOverscan - overscan;
         table.classList.add("is-virtual");
         table.setAttribute("aria-rowcount", String(rowCount + 1));
         table.tHead.rows[0].setAttribute("aria-rowindex", "1");
         setSourceColumnWidths(table, source);
 
         const top = addSourceSpacer(body, source.headers.length);
-        const pool = Array.from({length: poolSize}, () => addSourceRow(body, source.headers.length));
         const bottom = addSourceSpacer(body, source.headers.length);
+        const rendered = new Map();
+        const reusable = [];
         let first = -1;
-        let displayed = 0;
+        let after = -1;
         let frame = 0;
         let timer = 0;
 
@@ -196,58 +202,72 @@
             return {start, end};
         }
 
+        function insideRendered(start, end) {
+            return start >= first && end <= after;
+        }
+
+        function hasRenderBuffer(start, end) {
+            const edgeBuffer = Math.floor(overscan / 2);
+            return insideRendered(start, end) &&
+                (first === 0 || start - first >= edgeBuffer) &&
+                (after === rowCount || after - end >= edgeBuffer);
+        }
+
+        function cached(start, end) {
+            const size = source.chunk_size;
+            for (let index = Math.floor(start / size); index < Math.ceil(end / size); index += 1) {
+                if (!chunks.has(index)) return false;
+            }
+            return true;
+        }
+
         function render() {
             frame = 0;
             timer = 0;
             if (!isOpen()) return;
             const {start, end} = visibleRows();
-            const last = first + displayed;
-            if (!chunked && first >= 0 &&
-                (first === 0 || start >= first + overscan / 2) &&
-                (last === rowCount || end <= last - overscan / 2)) return;
-            let next = Math.min(Math.max(0, start - overscan), rowCount - poolSize);
-            let count = poolSize;
-            if (chunked) {
-                // Buffer nearby rows only within chunks the visible window needs.
-                const {chunk_size: size} = source;
-                next = Math.max(start - overscan, Math.floor(start / size) * size);
-                const after = Math.min(end + overscan, Math.ceil(end / size) * size, rowCount);
-                count = after - next;
-            }
-            if (next === first && count === displayed) {
+            const nextFirst = Math.max(0, start - overscan);
+            const nextAfter = Math.min(rowCount, end + overscan);
+            if (hasRenderBuffer(start, end) || (nextFirst === first && nextAfter === after)) {
                 setStatus("");
                 return;
             }
             let values;
             try {
-                values = sourceWindow(source, chunks, next, count);
+                values = sourceWindow(source, chunks, nextFirst, nextAfter, cachePadding);
             } catch {
                 setStatus("无法读取当前行");
                 return;
             }
-            first = next;
-            displayed = count;
-            setSpacer(top, first);
-            for (const [offset, entry] of pool.entries()) {
-                entry.row.hidden = offset >= count;
-                if (entry.row.hidden) {
-                    entry.row.removeAttribute("data-row");
-                    fillSourceRow(entry.cells, []);
-                    continue;
+
+            for (const [index, entry] of rendered) {
+                if (index < nextFirst || index >= nextAfter) {
+                    rendered.delete(index);
+                    entry.row.remove();
+                    reusable.push(entry);
                 }
-                const index = first + offset;
+            }
+            const firstExisting = top.nextSibling;
+            for (let index = nextFirst; index < nextAfter; index += 1) {
+                if (rendered.has(index)) continue;
+                const entry = reusable.pop() ?? makeSourceRow(source.headers.length);
                 entry.row.dataset.row = String(index);
                 entry.row.classList.toggle("is-striped", index % 2 === 1);
                 entry.row.setAttribute("aria-rowindex", String(index + 2));
-                fillSourceRow(entry.cells, values[offset]);
+                fillSourceRow(entry.cells, values[index - nextFirst]);
+                body.insertBefore(entry.row, index < first ? firstExisting : bottom);
+                rendered.set(index, entry);
             }
-            setSpacer(bottom, rowCount - first - displayed);
+            for (const {cells} of reusable) fillSourceRow(cells, []);
+            first = nextFirst;
+            after = nextAfter;
+            setSpacer(top, first);
+            setSpacer(bottom, rowCount - after);
             setStatus("");
         }
 
         setSpacer(top, 0);
         setSpacer(bottom, rowCount);
-        for (const {row} of pool) row.hidden = true;
         content.scrollTop = position.top;
         content.scrollLeft = position.left;
         let lastTop = content.scrollTop;
@@ -257,38 +277,39 @@
             if (!frame) frame = requestAnimationFrame(render);
         }
 
+        function updateViewport() {
+            const {start, end} = visibleRows();
+            clearTimeout(timer);
+            timer = 0;
+            if (!chunked || insideRendered(start, end) || cached(start, end)) {
+                setStatus("");
+                if (!hasRenderBuffer(start, end)) queueFrame();
+                return;
+            }
+            cancelAnimationFrame(frame);
+            frame = 0;
+            setStatus("正在加载当前行…", true);
+            timer = window.setTimeout(render, 80);
+        }
+
         function scroll() {
             if (!isOpen() || lastTop === content.scrollTop) return;
             lastTop = content.scrollTop;
-            if (chunked) {
-                cancelAnimationFrame(frame);
-                frame = 0;
-                clearTimeout(timer);
-                timer = 0;
-                const {start, end} = visibleRows();
-                if (start >= first && end <= first + displayed) {
-                    setStatus("");
-                } else {
-                    setStatus("正在加载当前行…", true);
-                    timer = window.setTimeout(render, 80);
-                }
-            } else {
-                queueFrame();
-            }
+            updateViewport();
         }
 
-        const observer = chunked ? new ResizeObserver(() => {
+        const observer = new ResizeObserver(() => {
             if (!isOpen() || viewportHeight === content.clientHeight) return;
             viewportHeight = content.clientHeight;
-            if (!timer) queueFrame();
-        }) : null;
-        observer?.observe(content);
+            updateViewport();
+        });
+        observer.observe(content);
         content.addEventListener("scroll", scroll, {passive: true});
         if (chunked) setStatus("正在加载当前行…", true);
         queueFrame();
 
         return () => {
-            observer?.disconnect();
+            observer.disconnect();
             content.removeEventListener("scroll", scroll);
             cancelAnimationFrame(frame);
             clearTimeout(timer);
@@ -355,8 +376,9 @@
                     dispose = virtualizeSourceRows(content, status, table, body, source, position, isOpen);
                 } else {
                     for (const values of source.rows) {
-                        const {cells} = addSourceRow(body, source.headers.length);
+                        const {row, cells} = makeSourceRow(source.headers.length);
                         fillSourceRow(cells, values);
+                        body.append(row);
                     }
                     content.scrollTop = position.top;
                     content.scrollLeft = position.left;

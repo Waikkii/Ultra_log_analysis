@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 
 WEB = Path(__file__).with_name("web")
-LARGE_SOURCE_BYTES = 1024 * 1024
+LARGE_SOURCE_BYTES = 256 * 1024
+LARGE_SOURCE_CELLS = 12_000
 SOURCE_CHUNK_ROWS = 128
 
 
@@ -24,11 +25,11 @@ def _source_payloads(data: dict) -> tuple[dict, list[str]]:
     sizes = data.get("source_sizes", {})
     chunks = []
     for name, table in tables.items():
-        if sizes.get(name, 0) <= LARGE_SOURCE_BYTES:
-            continue
-
         headers = table["headers"]
         rows = table["rows"]
+        if sizes.get(name, 0) <= LARGE_SOURCE_BYTES and len(rows) * len(headers) <= LARGE_SOURCE_CELLS:
+            continue
+
         widths = [_cell_width(header) for header in headers]
         for row in rows:
             for index, value in enumerate(row):

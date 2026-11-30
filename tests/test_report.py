@@ -2,7 +2,7 @@ import json
 import re
 import unittest
 
-from charge_analyzer.report import LARGE_SOURCE_BYTES, SOURCE_CHUNK_ROWS, render_report
+from charge_analyzer.report import LARGE_SOURCE_BYTES, LARGE_SOURCE_CELLS, SOURCE_CHUNK_ROWS, render_report
 
 
 def json_script(html: str, script_id: str):
@@ -35,3 +35,20 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(json_script(html, "source-chunk-1"), rows[-1:])
         self.assertNotIn("</script><img src=x>", html)
         self.assertEqual(tables["charge-log.0"]["rows"], rows)
+
+    def test_cell_count_can_trigger_chunking_for_small_files(self):
+        width = 100
+        headers = ["Time", *(f"column_{index}" for index in range(width - 1))]
+        rows = [["1"] * width] * (LARGE_SOURCE_CELLS // width)
+        boundary = {"headers": headers, "rows": rows}
+        dense = {"headers": headers, "rows": [*rows, ["2"] * width]}
+        html = render_report({
+            "source_tables": {"charge-log.0": boundary, "charge-log.1": dense},
+            "source_sizes": {"charge-log.0": 32_000, "charge-log.1": 33_000},
+        })
+
+        tables = json_script(html, "log-data")["source_tables"]
+        self.assertEqual(tables["charge-log.0"], boundary)
+        self.assertNotIn("rows", tables["charge-log.1"])
+        self.assertEqual(tables["charge-log.1"]["row_count"], len(dense["rows"]))
+        self.assertEqual(json_script(html, "source-chunk-0"), dense["rows"])
