@@ -33,7 +33,10 @@ def install_context_menu(entrypoint: Path) -> None:
 
     for name, analyzer in ANALYZERS.items():
         key_path = rf"{_SHELL_PATH}\{_KEY_PREFIX}{name}"
-        command = subprocess.list2cmdline([str(executable), str(script), "analyze", name])
+        arguments = [str(executable), str(script), "analyze", name]
+        if name == "charge-log":
+            arguments.append("--capture")
+        command = subprocess.list2cmdline(arguments)
         command += ' "%1"'
 
         with registry.CreateKeyEx(registry.HKEY_CURRENT_USER, key_path) as key:

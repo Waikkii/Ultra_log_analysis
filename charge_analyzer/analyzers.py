@@ -15,7 +15,7 @@ class Analyzer:
 
 
 ANALYZERS = {
-    "charge-log": Analyzer("解析charge-log", "充电日志分析", parse_folder),
+    "charge-log": Analyzer("解析充电日志", "充电日志分析", parse_folder),
     "hilog": Analyzer("解析hilog", "系统日志分析"),
     "kmsg": Analyzer("解析kmsg", "内核日志分析"),
 }

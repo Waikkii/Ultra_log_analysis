@@ -401,6 +401,7 @@
     }
 
     function initialize(data) {
+        window.LogPreparation?.initialize(data);
         const columns = data.columns.map((column, index) => ({
             ...column,
             index,
@@ -553,7 +554,36 @@
             tooltip.style.top = `${Math.max(8, top)}px`;
         }
 
-        const chart = new window.ChargeChart(byId("chart-canvas"), {
+        const canvas = byId("chart-canvas");
+        const analysisControls = byId("analysis-window-controls");
+        const analysisRange = byId("analysis-window-range");
+        const analysisReset = byId("analysis-window-reset");
+        const analysisHandles = {
+            start: byId("analysis-window-start"),
+            end: byId("analysis-window-end"),
+        };
+        canvas.addEventListener("analysis-window-change", ({detail: {start, end}}) => {
+            analysisControls.hidden = start === null;
+            if (start === null) return;
+            const min = rows[0].time;
+            const max = rows.at(-1).time;
+            const precise = start % 1000 !== 0 || end % 1000 !== 0;
+            const first = labelTime(start, precise);
+            const last = labelTime(end, precise);
+            analysisRange.textContent = first === last ? first : `${first} – ${last}`;
+            analysisReset.disabled = start === min && end === max;
+            for (const [handle, value, label, lower, upper] of [
+                [analysisHandles.start, start, first, min, end],
+                [analysisHandles.end, end, last, start, max],
+            ]) {
+                handle.setAttribute("aria-valuemin", lower);
+                handle.setAttribute("aria-valuemax", upper);
+                handle.setAttribute("aria-valuenow", value);
+                handle.setAttribute("aria-valuetext", label);
+            }
+        });
+        const chart = new window.ChargeChart(canvas, {
+            analysisHandles,
             onFrame(info) {
                 lastFrame = info;
                 renderLegend();
@@ -580,6 +610,7 @@
             const heading = emptyChart.querySelector("strong");
             const description = emptyChart.querySelector("p");
             emptyChart.hidden = Boolean(visibleSeries.length && rows.length);
+            emptyChart.classList.toggle("has-timeline", Boolean(rows.length));
             if (!rows.length) {
                 heading.textContent = data.files.length ? "没有可绘制的数据" : `未读取到 ${data.analyzer} 文件`;
                 description.textContent = "可在解析提示中查看日志读取情况。";
@@ -667,6 +698,7 @@
         byId("zoom-in").addEventListener("click", () => chart.zoomBy(1.5));
         byId("zoom-out").addEventListener("click", () => chart.zoomBy(1 / 1.5));
         byId("zoom-reset").addEventListener("click", () => chart.resetZoom());
+        analysisReset.addEventListener("click", () => chart.resetAnalysisWindow());
 
         renderColumnList();
         refreshChart();

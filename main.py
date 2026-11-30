@@ -9,8 +9,10 @@ from pathlib import Path
 
 from charge_analyzer.analyzers import ANALYZERS
 from charge_analyzer.config import load_config
+from charge_analyzer.logs import find_captures, log_status
 from charge_analyzer.parser import find_gaps
 from charge_analyzer.report import render_report
+from charge_analyzer.session import serve_reports
 from charge_analyzer.windows import install_context_menu, uninstall_context_menu
 
 
@@ -39,11 +41,24 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     analyze = commands.add_parser("analyze", help="分析文件夹并打开交互图表")
     analyze.add_argument("analyzer", choices=ANALYZERS)
     analyze.add_argument("folder", type=Path)
+    analyze.add_argument("--capture", action="store_true", help="在所选目录中查找同级的 charge-log 和 hilog")
     analyze.add_argument("--output", type=Path, help="将离线 HTML 保存到指定路径（默认写入日志文件夹）")
     analyze.add_argument("--no-open", action="store_true", help="生成图表后不打开浏览器")
     commands.add_parser("install-context-menu", help="安装 Windows 文件夹右键菜单")
     commands.add_parser("uninstall-context-menu", help="移除 Windows 文件夹右键菜单")
     return parser.parse_args(argv)
+
+
+def save_report(output: Path, report: str) -> None:
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(report)
+        temporary_path.replace(output)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 def analyze(args: argparse.Namespace) -> int:
@@ -56,27 +71,35 @@ def analyze(args: argparse.Namespace) -> int:
     if not folder.is_dir():
         raise NotADirectoryError(f"请选择文件夹：{folder}")
 
-    config = load_config(Path(__file__).resolve().parent)
-    data = analyzer.parse(folder)
-    expected_interval = config["expected_interval_seconds"]
-    if expected_interval is not None:
-        data["gaps"] = find_gaps(data["rows"], expected_interval_ms=expected_interval * 1000)
-    data.update(analyzer=args.analyzer, title=analyzer.title, view_config=config)
-    report = render_report(data)
-    output = args.output.resolve() if args.output is not None else folder / f"{args.analyzer}.html"
-    temporary_path = None
-    try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False) as temporary:
-            temporary_path = Path(temporary.name)
-            temporary.write(report)
-        temporary_path.replace(output)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+    captures = find_captures(folder)
+    if args.capture and not captures:
+        raise ValueError("未在所选文件夹及其子目录找到同级的 charge-log 和 hilog 文件夹。")
 
+    config = load_config(Path(__file__).resolve().parent)
+
+    def read_report(charge_folder: Path) -> dict:
+        data = analyzer.parse(charge_folder)
+        expected_interval = config["expected_interval_seconds"]
+        if expected_interval is not None:
+            data["gaps"] = find_gaps(data["rows"], expected_interval_ms=expected_interval * 1000)
+        data.update(analyzer=args.analyzer, title=analyzer.title, view_config=config)
+        return data
+
+    charge_folder = captures[0] / "charge-log" if captures else folder
+    data = read_report(charge_folder)
+    if captures:
+        data["log_status"] = log_status(captures[0])
+    output = args.output.resolve() if args.output is not None else charge_folder / f"{args.analyzer}.html"
+    save_report(output, render_report(data))
     if sys.stdout is not None:
         print(output)
-    if not args.no_open and not open_report(output):
+
+    if args.no_open:
+        return 0
+    if captures and args.output is None:
+        if serve_reports(folder, captures, lambda capture: read_report(capture / "charge-log"), data):
+            return 0
+    if not open_report(output):
         show_message(f"请在浏览器打开图表文件：\n{output}")
     return 0
 

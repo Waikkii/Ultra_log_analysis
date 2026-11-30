@@ -308,6 +308,63 @@ h1 {
   box-shadow: 0 4px 14px #193a6610;
 }
 
+.capture-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.capture-picker select {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 9px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font: inherit;
+}
+
+.log-preparation {
+  margin-block: 16px;
+  padding: 16px;
+}
+
+.log-preparation h2 {
+  font-size: 16px;
+}
+
+.log-preparation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.log-preparation-row h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+}
+
+.log-preparation-row p,
+.log-preparation-notice {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.log-preparation-notice {
+  margin-top: 10px;
+}
+
 .series-panel {
   display: flex;
   flex-direction: column;
@@ -631,6 +688,29 @@ h2 {
   margin-inline-start: 3px;
 }
 
+.analysis-window-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px 12px;
+  padding: 6px 17px 6px 19px;
+  background: #f4f8ff;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-window-controls strong {
+  margin-inline-end: 8px;
+  color: var(--ink);
+  font-weight: 650;
+}
+
+.analysis-window-controls .button {
+  min-height: 28px;
+}
+
 .chart-frame {
   position: relative;
   flex: 1 0 auto;
@@ -648,6 +728,27 @@ h2 {
   touch-action: none;
 }
 
+.analysis-window-handle {
+  position: absolute;
+  z-index: 1;
+  width: 10px;
+  height: 15px;
+  transform: translate(-100%, -50%);
+  border-radius: 3px 0 0 3px;
+  background: #2477d8;
+  pointer-events: none;
+}
+
+#analysis-window-end {
+  transform: translateY(-50%);
+  border-radius: 0 3px 3px 0;
+}
+
+.analysis-window-handle:focus-visible {
+  outline: 2px solid #163c82;
+  outline-offset: 2px;
+}
+
 .chart-empty {
   position: absolute;
   inset: 1px;
@@ -661,6 +762,11 @@ h2 {
   color: var(--muted);
   text-align: center;
   font-size: 13px;
+}
+
+.chart-empty.has-timeline {
+  background: transparent;
+  pointer-events: none;
 }
 
 .chart-empty strong {

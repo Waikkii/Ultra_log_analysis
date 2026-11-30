@@ -35,6 +35,11 @@
   <main class="page-content">
     <p id="app-error" class="app-error" role="alert" hidden></p>
 
+    <label id="capture-picker" class="capture-picker" hidden>
+      采集目录
+      <select id="capture-select"></select>
+    </label>
+
     <section class="log-summary" aria-label="日志概况">
       <div class="summary-item">
         <span class="summary-label">日志文件</span>
@@ -85,6 +90,13 @@
             <button id="zoom-reset" class="button zoom-reset" type="button">全时段</button>
           </div>
         </div>
+        <div id="analysis-window-controls" class="analysis-window-controls" hidden>
+          <div>
+            <strong>分析窗口</strong>
+            <span id="analysis-window-range"></span>
+          </div>
+          <button id="analysis-window-reset" class="button" type="button" disabled>全选窗口</button>
+        </div>
         <div id="chart-frame" class="chart-frame">
           <canvas id="chart-canvas" tabindex="0" aria-label="所选数据列随时间变化的折线图"></canvas>
           <div id="chart-empty" class="chart-empty" hidden>
@@ -92,6 +104,8 @@
             <strong>选择要展示的数据列</strong>
             <p>可以同时勾选多列进行比较。</p>
           </div>
+          <div id="analysis-window-start" class="analysis-window-handle" role="slider" tabindex="0" aria-label="分析窗口开始时间" hidden></div>
+          <div id="analysis-window-end" class="analysis-window-handle" role="slider" tabindex="0" aria-label="分析窗口结束时间" hidden></div>
           <div id="chart-tooltip" class="chart-tooltip" hidden></div>
         </div>
         <div class="chart-footer">
@@ -106,6 +120,26 @@
         <ul id="markers-list" class="markers-list"></ul>
       </section>
     </div>
+
+    <section id="log-preparation" class="surface log-preparation" aria-labelledby="log-preparation-title" hidden>
+      <h2 id="log-preparation-title">日志准备</h2>
+      <div class="log-preparation-row">
+        <div>
+          <h3>上层日志</h3>
+          <p id="upper-log-status" aria-live="polite"></p>
+        </div>
+        <button id="decrypt-upper" class="button" type="button" disabled>解密上层日志</button>
+      </div>
+      <div class="log-preparation-row">
+        <div>
+          <h3>内核日志</h3>
+          <p id="kernel-log-status" aria-live="polite"></p>
+        </div>
+        <button id="unpack-kernel" class="button" type="button" disabled>解压内核日志</button>
+      </div>
+      <p id="log-session-status" class="log-preparation-notice" role="status" hidden></p>
+      <p id="log-action-status" class="log-preparation-notice" role="status" hidden></p>
+    </section>
 
     <div class="log-details">
       <details id="files" class="source-details" hidden>
@@ -135,6 +169,7 @@
   <script type="application/json" id="log-data">__LOG_DATA__</script>
   <!--__SOURCE_CHUNKS__-->
   <script>/*__CHART_JS__*/</script>
+  <script>/*__LOG_PREPARATION_JS__*/</script>
   <script>/*__APP_JS__*/</script>
 </body>
 </html>

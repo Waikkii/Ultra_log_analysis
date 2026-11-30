@@ -60,7 +60,7 @@
   }
 
   class ChargeChart {
-    constructor(canvas, { onFrame, onHover, onMark } = {}) {
+    constructor(canvas, { onFrame, onHover, onMark, analysisHandles = {} } = {}) {
       this.canvas = canvas;
       this.context = canvas.getContext("2d");
       this.frame = document.createElement("canvas");
@@ -68,6 +68,7 @@
       this.onFrame = onFrame;
       this.onHover = onHover;
       this.onMark = onMark;
+      this.analysisHandles = analysisHandles;
       this.rows = [];
       this.series = [];
       this.groups = [];
@@ -77,6 +78,7 @@
       this.axes = new Map();
       this.totalStart = this.start = 0;
       this.totalEnd = this.end = 1000;
+      this.analysisStart = this.analysisEnd = null;
       this.pointer = null;
       this.hoverRow = null;
       this.drag = null;
@@ -95,11 +97,15 @@
       canvas.addEventListener("pointerleave", () => {
         if (this.drag) return;
         this.pointer = null;
+        canvas.style.cursor = "";
         this.schedule();
       });
       canvas.addEventListener("dblclick", (event) => this.markAt(event));
       canvas.addEventListener("wheel", (event) => this.wheel(event), { passive: false });
       canvas.addEventListener("keydown", (event) => this.keyDown(event));
+      for (const [boundary, handle] of Object.entries(analysisHandles)) {
+        handle.addEventListener("keydown", (event) => this.analysisKeyDown(event, boundary));
+      }
     }
 
     update({ rows = [], series = [], groups = [], gaps = [] } = {}) {
@@ -113,6 +119,7 @@
         }
         this.start = this.totalStart;
         this.end = this.totalEnd;
+        this.resetAnalysisWindow();
       }
       this.series = series;
       this.groups = groups;
@@ -130,6 +137,54 @@
 
     resetZoom() {
       this.setRange(this.totalStart, this.totalEnd - this.totalStart);
+    }
+
+    resetAnalysisWindow() {
+      this.setAnalysisWindow(this.rows[0]?.time ?? null, this.rows.at(-1)?.time ?? null);
+    }
+
+    setAnalysisWindow(start, end) {
+      this.analysisStart = start;
+      this.analysisEnd = end;
+      this.canvas.dispatchEvent(new CustomEvent("analysis-window-change", {
+        bubbles: true,
+        detail: { start, end },
+      }));
+      this.schedule();
+    }
+
+    moveAnalysisBoundary(boundary, time) {
+      const { analysisStart, analysisEnd } = this;
+      if (boundary === "start") {
+        const start = Math.max(this.rows[0].time, Math.min(analysisEnd, Math.round(time)));
+        if (start !== analysisStart) this.setAnalysisWindow(start, analysisEnd);
+      } else {
+        const end = Math.max(analysisStart, Math.min(this.rows.at(-1).time, Math.round(time)));
+        if (end !== analysisEnd) this.setAnalysisWindow(analysisStart, end);
+      }
+    }
+
+    analysisKeyDown(event, boundary) {
+      const step = Math.max(1, Math.round((this.end - this.start) / 100));
+      const time = boundary === "start" ? this.analysisStart : this.analysisEnd;
+      let target;
+      switch (event.key) {
+        case "ArrowLeft":
+        case "ArrowDown": target = time - step; break;
+        case "ArrowRight":
+        case "ArrowUp": target = time + step; break;
+        case "PageDown": target = time - 10 * step; break;
+        case "PageUp": target = time + 10 * step; break;
+        case "Home": target = this.rows[0].time; break;
+        case "End": target = this.rows.at(-1).time; break;
+        default: return;
+      }
+      event.preventDefault();
+      this.moveAnalysisBoundary(boundary, target);
+      const updated = boundary === "start" ? this.analysisStart : this.analysisEnd;
+      const span = this.end - this.start;
+      if (updated < this.start) this.setRange(updated, span);
+      if (updated > this.end) this.setRange(updated - span, span);
     }
 
     zoomBy(factor, anchor = 0.5) {
@@ -177,29 +232,50 @@
       return { x: event.clientX - rect.left, y: event.clientY - rect.top };
     }
 
-    contains({ x, y }, horizontalPadding = 0) {
+    contains({ x, y }, horizontalPadding = 0, verticalPadding = 0) {
       const plot = this.plot;
       return plot && plot.width > 0 && plot.height > 0
         && x >= plot.left - horizontalPadding && x <= plot.right + horizontalPadding
-        && y >= plot.top && y <= plot.bottom;
+        && y >= plot.top - verticalPadding && y <= plot.bottom;
+    }
+
+    analysisBoundaryAt(pointer) {
+      if (!this.contains(pointer, 10, 8)) return null;
+      if (!this.rows.length || this.rows[0].time === this.rows.at(-1).time) return null;
+      const { start, end, analysisStart, analysisEnd } = this;
+      const startX = this.x(analysisStart);
+      const endX = this.x(analysisEnd);
+      const startDistance = analysisStart >= start && analysisStart <= end ? Math.abs(pointer.x - startX) : Infinity;
+      const endDistance = analysisEnd >= start && analysisEnd <= end ? Math.abs(pointer.x - endX) : Infinity;
+      if (Math.min(startDistance, endDistance) > 10) return null;
+      if (startX === endX) return pointer.x < startX ? "start" : "end";
+      return startDistance <= endDistance ? "start" : "end";
     }
 
     pointerDown(event) {
-      if (event.button !== 0 || this.drag || !this.zoomed) return;
+      if (event.button !== 0 || this.drag) return;
       const pointer = this.pointerLocation(event);
-      if (!this.contains(pointer)) return;
-      this.drag = { id: event.pointerId, x: pointer.x, start: this.start, end: this.end };
+      const boundary = this.analysisBoundaryAt(pointer);
+      if (!boundary && (!this.zoomed || !this.contains(pointer))) return;
+      this.drag = {
+        id: event.pointerId, x: pointer.x, start: this.start, end: this.end,
+        boundary, time: boundary === "start" ? this.analysisStart : this.analysisEnd,
+      };
       this.canvas.setPointerCapture(event.pointerId);
-      this.canvas.style.cursor = "grabbing";
+      this.canvas.style.cursor = boundary ? "ew-resize" : "grabbing";
       this.schedule();
     }
 
     pointerMove(event) {
       this.pointer = this.pointerLocation(event);
-      if (this.drag && this.drag.id === event.pointerId) {
-        const span = this.drag.end - this.drag.start;
-        const change = ((this.drag.x - this.pointer.x) / this.plot.width) * span;
-        this.setRange(this.drag.start + change, span);
+      const { drag } = this;
+      if (drag?.id === event.pointerId && this.plot.width > 0) {
+        const span = drag.end - drag.start;
+        const change = ((this.pointer.x - drag.x) / this.plot.width) * span;
+        if (drag.boundary) this.moveAnalysisBoundary(drag.boundary, drag.time + change);
+        else this.setRange(drag.start - change, span);
+      } else if (!drag) {
+        this.canvas.style.cursor = this.analysisBoundaryAt(this.pointer) ? "ew-resize" : "";
       }
       this.schedule();
     }
@@ -207,9 +283,9 @@
     pointerUp(event, cancelled = false) {
       if (!this.drag || this.drag.id !== event.pointerId) return;
       this.drag = null;
-      this.canvas.style.cursor = "";
       if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
       if (cancelled || event.pointerType === "touch") this.pointer = null;
+      this.canvas.style.cursor = this.pointer && this.analysisBoundaryAt(this.pointer) ? "ew-resize" : "";
       this.schedule();
     }
 
@@ -250,6 +326,7 @@
 
     markAt(event) {
       const pointer = this.pointerLocation(event);
+      if (this.analysisBoundaryAt(pointer)) return;
       const row = this.sampleAt(pointer);
       if (!row) return;
       this.pointer = pointer;
@@ -262,6 +339,7 @@
       const pointer = this.pointerLocation(event);
       if (!this.contains(pointer) || !this.rows.length || !this.series.length) return;
       event.preventDefault();
+      if (this.drag) return;
       const pixels = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1);
       const factor = Math.exp(-Math.max(-1200, Math.min(1200, pixels)) * 0.002);
       this.pointer = pointer;
@@ -670,6 +748,8 @@
       ctx.drawImage(this.frame, 0, 0);
       ctx.setTransform(this.pixelRatio, 0, 0, this.pixelRatio, 0, 0);
 
+      this.drawAnalysisWindow(ctx);
+
       if (this.markers.size && this.plot.width > 0 && this.plot.height > 0) {
         ctx.save();
         ctx.strokeStyle = "#c93543";
@@ -722,6 +802,32 @@
       }
       this.hoverRow = row;
       this.onHover?.({ row, x, y: pointer.y, positions });
+    }
+
+    drawAnalysisWindow(ctx) {
+      const { analysisStart, analysisEnd, start, end, plot } = this;
+      const visiblePlot = this.rows.length && plot.width > 0 && plot.height > 0;
+      const first = Math.max(analysisStart, start);
+      const last = Math.min(analysisEnd, end);
+      if (visiblePlot && first < last) {
+        ctx.fillStyle = "rgba(44, 124, 232, 0.12)";
+        const left = this.x(first);
+        ctx.fillRect(left, plot.top, this.x(last) - left, plot.height);
+      }
+      for (const [boundary, time] of [["start", analysisStart], ["end", analysisEnd]]) {
+        const handle = this.analysisHandles[boundary];
+        const visible = visiblePlot && time >= start && time <= end;
+        const movable = visible && this.rows[0].time !== this.rows.at(-1).time;
+        if (handle) handle.hidden = !movable;
+        if (!visible) continue;
+        const x = this.x(time);
+        ctx.fillStyle = "#2477d8";
+        ctx.fillRect(x - 1, plot.top, 2, plot.height);
+        if (handle && movable) {
+          handle.style.left = `${x}px`;
+          handle.style.top = `${plot.top}px`;
+        }
+      }
     }
   }
 
