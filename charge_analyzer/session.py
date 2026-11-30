@@ -8,17 +8,22 @@ from pathlib import Path
 import re
 import secrets
 import sys
+from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from time import monotonic
 import webbrowser
 
 from .decrypt import decrypt_upper
+from .log_search import prepare_search
 from .logs import log_status, unpack_kernel
 from .report import render_report
+from .search_history import add_history, clear_history, load_history
+from .search_jobs import SearchJobs
 
 
 IDLE_SECONDS = 300
 LOG_ACTIONS = ("decrypt-upper", "unpack-kernel")
+SEARCH_ITEM = re.compile(r"search-logs/([A-Za-z0-9_-]{16})(?:/(cancel|[0-9]{1,12}))?")
 
 
 @dataclass
@@ -37,7 +42,7 @@ def serve_reports(
     root: Path, captures: list[Path], read_report: Callable[[Path], dict], first_report: dict
 ) -> bool:
     token = secrets.token_urlsafe(24)
-    route = re.compile(rf"/{token}/([0-9]+)/(status|operation|decrypt-upper|unpack-kernel)?")
+    route = re.compile(rf"/{token}/([0-9]+)/([a-z0-9-]+(?:/[A-Za-z0-9_-]+)*)?")
     labels = [str(path.relative_to(root)) if path != root else f"{path.name}（所选目录）" for path in captures]
     activity = monotonic()
     operation_lock = Lock()
@@ -109,12 +114,22 @@ def serve_reports(
             self.respond(404, {"error": "找不到此分析页面。"})
             return None
 
+        def read_json(self, limit: int) -> dict:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= limit or self.headers.get_content_type() != "application/json":
+                raise ValueError
+            values = json.loads(self.rfile.read(length))
+            if not isinstance(values, dict):
+                raise ValueError
+            return values
+
         def do_GET(self) -> None:
             target = self.target()
             if target is None:
                 return
             index, action = target
             capture = captures[index]
+            search_item = SEARCH_ITEM.fullmatch(action or "")
             try:
                 if action == "status":
                     payload = log_status(capture)
@@ -129,6 +144,14 @@ def serve_reports(
                         "log_status": log_status(capture),
                         "log_session": {"index": index, "captures": labels},
                     })
+                elif action == "search-history":
+                    payload = {"history": load_history()}
+                elif search_item and search_item[2] != "cancel":
+                    page = int(search_item[2]) if search_item[2] is not None else None
+                    payload = searches.inspect(index, search_item[1], page=page)
+                    if payload is None:
+                        self.respond(404, {"error": "找不到这次查询，请重新查询。"})
+                        return
                 else:
                     self.respond(405, {"error": "此操作需要通过页面按钮发起。"})
                     return
@@ -143,21 +166,53 @@ def serve_reports(
             if target is None:
                 return
             index, action = target
-            if action not in LOG_ACTIONS:
+            search_item = SEARCH_ITEM.fullmatch(action or "")
+            cancel_search = search_item is not None and search_item[2] == "cancel"
+            if action not in (*LOG_ACTIONS, "search-logs", "search-history") and not cancel_search:
                 self.respond(405, {"error": "此地址不支持写入操作。"})
                 return
             if self.headers.get("Origin") != f"http://{address}":
                 self.respond(403, {"error": "请从本机分析页面发起日志处理。"})
                 return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 512 or self.headers.get_content_type() != "application/json":
-                    raise ValueError
-                values = json.loads(self.rfile.read(length))
-                if not isinstance(values, dict):
-                    raise ValueError
+                values = self.read_json(512 * 1024 if action == "search-logs" else 512)
             except (OSError, ValueError):
                 self.respond(400, {"error": "日志处理请求的数据格式无效。"})
+                return
+
+            if action == "search-logs":
+                try:
+                    request = prepare_search(captures[index], values)
+                    payload = {"search": searches.start(index, request)}
+                except ValueError as error:
+                    self.respond(400, {"error": str(error)})
+                    return
+                except OSError as error:
+                    self.respond(500, {"error": str(error)})
+                    return
+                if values["pattern"]:
+                    try:
+                        add_history({key: values[key] for key in ("pattern", "regex", "match_case", "whole_word")})
+                    except (OSError, ValueError) as error:
+                        payload["history_warning"] = f"未能保存查询历史：{error}"
+                self.respond(202, payload)
+                return
+
+            if action == "search-history":
+                try:
+                    clear_history()
+                except (OSError, ValueError) as error:
+                    self.respond(500, {"error": str(error)})
+                else:
+                    self.respond(200, {"history": []})
+                return
+
+            if cancel_search:
+                payload = searches.inspect(index, search_item[1], cancel=True)
+                if payload is None:
+                    self.respond(404, {"error": "找不到这次查询。"})
+                else:
+                    self.respond(200, payload)
                 return
 
             start, end = 0, 0
@@ -185,7 +240,8 @@ def serve_reports(
                 Thread(target=run_operation, args=(index, job, start, end), daemon=True).start()
                 self.respond(202, payload)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    with TemporaryDirectory(prefix="ultra-log-search-") as directory, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        searches = SearchJobs(Path(directory))
         server.timeout = 1
         address = f"127.0.0.1:{server.server_port}"
         url = f"http://{address}/{token}/0/"
@@ -199,6 +255,9 @@ def serve_reports(
                     if active is None and monotonic() - activity >= IDLE_SECONDS:
                         break
                 server.handle_request()
+                searches.expire()
         except KeyboardInterrupt:
             pass
+        finally:
+            searches.close()
         return True

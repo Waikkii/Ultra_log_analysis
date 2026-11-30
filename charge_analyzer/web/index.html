@@ -162,6 +162,84 @@
         <ul id="warning-list" class="warning-list"></ul>
       </details>
     </div>
+
+    <section id="log-search" class="log-search-layout" aria-labelledby="log-search-title" hidden>
+      <div class="surface log-search-panel">
+        <header class="log-search-heading">
+          <h2 id="log-search-title">日志检索</h2>
+        </header>
+        <p id="log-search-message" class="log-search-message" role="status" aria-atomic="true"></p>
+        <div id="log-search-workspace" class="log-search-workspace">
+          <div class="log-search-controls">
+            <div class="log-search-sources" role="group" aria-label="日志来源">
+              <div class="log-search-source">
+                <label class="log-search-select-all">
+                  <input id="log-search-upper-all" type="checkbox" aria-label="全选上层日志">
+                  上层日志
+                </label>
+                <details class="log-search-source-details">
+                  <summary aria-label="上层日志文件">文件</summary>
+                  <div id="log-search-upper-list" class="log-search-source-list" role="group" aria-label="上层日志文件"></div>
+                </details>
+              </div>
+              <div class="log-search-source">
+                <label class="log-search-select-all">
+                  <input id="log-search-kernel-all" type="checkbox" aria-label="全选内核日志">
+                  内核日志
+                </label>
+                <details class="log-search-source-details">
+                  <summary aria-label="内核日志文件">文件</summary>
+                  <div id="log-search-kernel-list" class="log-search-source-list" role="group" aria-label="内核日志文件"></div>
+                </details>
+              </div>
+            </div>
+
+            <form id="log-search-form" class="log-search-form" autocomplete="off">
+              <div class="log-search-query-row">
+                <label class="search-box log-search-field">
+                  <span class="search-icon" aria-hidden="true"></span>
+                  <input id="log-search-query" type="search" aria-label="搜索表达式" placeholder="输入关键词或正则表达式" spellcheck="false">
+                </label>
+                <button id="log-search-submit" class="button button-primary" type="submit">查询</button>
+                <button id="log-search-browse" class="button" type="button">查看原始日志</button>
+                <button id="log-search-cancel" class="button" type="button" hidden>取消搜索</button>
+              </div>
+              <div class="log-search-settings">
+                <div class="log-search-flags" role="group" aria-label="匹配方式">
+                  <label><input id="log-search-case" type="checkbox">区分大小写</label>
+                  <label><input id="log-search-regex" type="checkbox" checked>正则表达式</label>
+                  <label><input id="log-search-word" type="checkbox">全词匹配</label>
+                </div>
+                <div class="log-search-shortcuts">
+                  <select id="log-search-history" aria-label="搜索历史">
+                    <option value="">搜索历史</option>
+                  </select>
+                  <button id="log-search-clear-history" class="button button-quiet" type="button">清空历史</button>
+                  <select id="log-search-presets" aria-label="预置表达式">
+                    <option value="">预置表达式</option>
+                  </select>
+                </div>
+              </div>
+            </form>
+          </div>
+          <div id="log-search-results" class="log-search-results" role="region" aria-label="日志内容" tabindex="0">
+            <p class="log-search-empty">选择日志后搜索，或查看原始日志。</p>
+          </div>
+          <nav id="log-search-pagination" class="log-search-pagination" aria-label="日志内容分页" hidden>
+            <button id="log-search-prev" class="button" type="button" disabled>上一页</button>
+            <span id="log-search-page" aria-live="polite"></span>
+            <button id="log-search-next" class="button" type="button" disabled>下一页</button>
+          </nav>
+        </div>
+      </div>
+
+      <aside class="surface log-analysis-panel" aria-labelledby="log-analysis-title">
+        <header class="log-search-heading">
+          <h2 id="log-analysis-title">解析结果</h2>
+        </header>
+        <p class="log-analysis-empty">解析结果将在此处显示。</p>
+      </aside>
+    </section>
   </main>
 
   <dialog id="title-dialog" class="title-dialog" aria-labelledby="title-dialog-heading">
@@ -180,6 +258,7 @@
   <script type="application/json" id="log-data">__LOG_DATA__</script>
   <!--__SOURCE_CHUNKS__-->
   <script>/*__CHART_JS__*/</script>
+  <script>/*__LOG_SEARCH_JS__*/</script>
   <script>/*__LOG_PREPARATION_JS__*/</script>
   <script>/*__APP_JS__*/</script>
 </body>

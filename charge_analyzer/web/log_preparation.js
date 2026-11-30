@@ -123,6 +123,7 @@ window.LogPreparation = {
                 if (current !== refreshId) return;
                 status = updated;
                 renderFileCounts();
+                window.LogSearch?.updateStatus(status);
                 statusConnected = true;
             } catch {
                 if (current !== refreshId) return;

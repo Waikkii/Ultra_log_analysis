@@ -17,6 +17,21 @@ def _column_names(value: object, field: str) -> list[str]:
     return names
 
 
+def _log_search_presets(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("配置项 log_search_presets 必须是以预设名为键、正则表达式为值的对象。")
+
+    presets: dict[str, str] = {}
+    for name, pattern in value.items():
+        label = name.strip()
+        if not label or label in presets:
+            raise ValueError("log_search_presets 的预设名称必须非空且唯一。")
+        if not isinstance(pattern, str) or not pattern:
+            raise ValueError(f"log_search_presets 中“{label}”的表达式必须是非空字符串。")
+        presets[label] = pattern
+    return presets
+
+
 def load_config(project_root: Path) -> dict:
     path = project_root / "config.json"
     if not path.exists():
@@ -67,4 +82,5 @@ def load_config(project_root: Path) -> dict:
         "default_columns": default_columns,
         "shared_axes": shared_axes,
         "expected_interval_seconds": interval,
+        "log_search_presets": _log_search_presets(config.get("log_search_presets", {})),
     }

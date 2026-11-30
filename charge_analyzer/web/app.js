@@ -401,6 +401,7 @@
     }
 
     function initialize(data) {
+        window.LogSearch?.initialize(data);
         window.LogPreparation?.initialize(data);
         const columns = data.columns.map((column, index) => ({
             ...column,

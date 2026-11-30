@@ -1,5 +1,9 @@
 {
   "default_columns": ["uiSOC", "vbat_v", "ibat_ma", "charger_mode"],
   "shared_axes": {},
-  "expected_interval_seconds": null
+  "expected_interval_seconds": null,
+  "log_search_presets": {
+    "充电相关": "\\b(?:charg(?:e|er|ing)|battery|vbus)\\b",
+    "错误与超时": "\\b(?:error|fail(?:ed|ure)?|timeout)\\b"
+  }
 }
