@@ -3,6 +3,11 @@
 
     const byId = id => document.getElementById(id);
     const number = new Intl.NumberFormat("zh-CN");
+    const sliceSize = 64;
+    const dataBuffer = 48;
+    const rowBuffer = 10;
+    const maxScrollHeight = 16_000_000;
+    const maxMarksPerLine = 48;
     let updateSources;
 
     function element(tag, className, text) {
@@ -12,8 +17,9 @@
         return node;
     }
 
-    async function request(endpoint, body) {
-        const options = {signal: AbortSignal.timeout?.(10_000)};
+    async function request(endpoint, body, signal) {
+        const timeout = AbortSignal.timeout?.(10_000);
+        const options = {signal: signal && timeout && AbortSignal.any ? AbortSignal.any([signal, timeout]) : signal ?? timeout};
         if (body !== undefined) {
             options.method = "POST";
             options.headers = {"Content-Type": "application/json"};
@@ -26,35 +32,243 @@
         return data;
     }
 
-    function appendMatches(node, text, spans) {
-        if (!spans.length) {
+    function appendMatches(node, text, spans, limited) {
+        if (!spans?.length) {
             node.textContent = text;
+            if (limited) node.title = "此行匹配过多，部分匹配未标出。";
             return;
         }
-        // The search service reports Python character offsets, including after emoji.
-        const characters = Array.from(text);
-        let position = 0;
-        for (const [start, end] of spans) {
-            node.append(characters.slice(position, start).join(""));
-            node.append(element("mark", "", characters.slice(start, end).join("")));
-            position = end;
+        let codePoint = 0;
+        let offset = 0;
+        let span = 0;
+        // Convert Python character offsets as needed without copying long lines into arrays.
+        function takeCharacters(end) {
+            const start = offset;
+            while (codePoint < end && offset < text.length) {
+                offset += text.codePointAt(offset) > 0xffff ? 2 : 1;
+                codePoint += 1;
+            }
+            return text.slice(start, offset);
         }
-        node.append(characters.slice(position).join(""));
+        for (let rendered = 0; rendered < maxMarksPerLine && span < spans.length; rendered += 1) {
+            let [start, end] = spans[span++];
+            while (end > start && spans[span]?.[0] === end && spans[span][1] > end) end = spans[span++][1];
+            node.append(takeCharacters(start), element("mark", "", takeCharacters(end)));
+        }
+        node.append(text.slice(offset));
+        if (limited || span < spans.length) node.title = "此行匹配过多，部分匹配未标出。";
     }
 
-    function resultGroup(group, raw) {
-        const section = element("section", "log-result-file");
-        const heading = element("h3", "log-result-file-heading", group.name);
-        if (!raw) heading.append(element("span", "log-result-file-count", `（匹配${number.format(group.matches)}次）`));
-        section.append(heading);
-        for (const {line, text, spans} of group.rows) {
-            const row = element("div", "log-result-line");
-            const content = element("span", "log-result-line-text");
-            appendMatches(content, text, spans);
-            row.append(element("span", "log-result-line-number", number.format(line)), content);
-            section.append(row);
+    function resultRow(row, raw) {
+        if (row.name !== undefined) {
+            const heading = element("h3", "log-result-file-heading", row.name);
+            if (!raw) heading.append(element("span", "log-result-file-count", `（匹配${number.format(row.matches)}次）`));
+            return heading;
         }
-        return section;
+        const line = element("div", "log-result-line");
+        const content = element("span", "log-result-line-text");
+        appendMatches(content, row.text, row.spans, row.spans_limited);
+        line.append(element("span", "log-result-line-number", number.format(row.line)), content);
+        return line;
+    }
+
+    function virtualizeResults(results, search) {
+        const rowHeight = Number.parseFloat(getComputedStyle(results).getPropertyValue("--log-result-row-height"));
+        const logicalHeight = search.rows * rowHeight;
+        const physicalHeight = Math.min(logicalHeight, maxScrollHeight);
+        const compressed = logicalHeight > physicalHeight;
+        const spacer = element("div", "log-result-spacer");
+        spacer.style.height = `${physicalHeight}px`;
+        spacer.setAttribute("aria-hidden", "true");
+        const windowRows = element("div", "log-result-window");
+        const indicator = element("div", "log-result-viewport-status");
+        const indicatorText = element("span");
+        indicatorText.setAttribute("role", "status");
+        indicator.append(indicatorText);
+        indicator.hidden = true;
+        results.replaceChildren(indicator, spacer, windowRows);
+
+        const cache = new Map();
+        const pending = new Map();
+        const errors = new Map();
+        const rendered = new Map();
+        let frame = 0;
+        let settle = 0;
+        let viewportHeight = results.clientHeight;
+        let logicalTop = 0;
+        let physicalTop = results.scrollTop;
+        let widest = 0;
+
+        function logicalRange() {
+            return Math.max(0, logicalHeight - viewportHeight);
+        }
+
+        function physicalRange() {
+            return Math.max(0, physicalHeight - viewportHeight);
+        }
+
+        function queueFrame() {
+            if (!frame) frame = requestAnimationFrame(update);
+        }
+
+        function scrollTo(top) {
+            const travel = logicalRange();
+            logicalTop = Math.max(0, Math.min(travel, top));
+            // Keep fractional scrollbar movement in the logical offset for very large results.
+            results.scrollTop = travel ? (logicalTop / travel) * physicalRange() : 0;
+            physicalTop = results.scrollTop;
+            queueFrame();
+        }
+
+        function handleScroll() {
+            if (results.scrollTop === physicalTop) return;
+            physicalTop = results.scrollTop;
+            const travel = physicalRange();
+            logicalTop = travel ? logicalRange() * Math.max(0, Math.min(1, physicalTop / travel)) : 0;
+            clearTimeout(settle);
+            settle = setTimeout(() => { settle = 0; queueFrame(); }, 70);
+            queueFrame();
+        }
+
+        function handleWheel(event) {
+            if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+            const unit = event.deltaMode === 1 ? rowHeight : event.deltaMode === 2 ? viewportHeight : 1;
+            const target = Math.max(0, Math.min(logicalRange(), logicalTop + event.deltaY * unit));
+            if (target === logicalTop) return;
+            event.preventDefault();
+            results.scrollLeft += event.deltaX * unit;
+            scrollTo(target);
+        }
+
+        function handleKey(event) {
+            let target;
+            const page = Math.max(rowHeight, viewportHeight - rowHeight);
+            switch (event.key) {
+                case "ArrowUp": target = logicalTop - rowHeight; break;
+                case "ArrowDown": target = logicalTop + rowHeight; break;
+                case "PageUp": target = logicalTop - page; break;
+                case "PageDown": target = logicalTop + page; break;
+                case "Home": target = 0; break;
+                case "End": target = logicalRange(); break;
+                default: return;
+            }
+            event.preventDefault();
+            scrollTo(target);
+        }
+
+        async function loadSlice(first) {
+            const controller = new AbortController();
+            pending.set(first, controller);
+            const count = Math.min(sliceSize, search.rows - first);
+            try {
+                const slice = await request(`search-logs/${search.id}/${first}/${count}`, undefined, controller.signal);
+                if (pending.get(first) !== controller) return;
+                if (slice.start !== first || slice.rows.length !== count) throw new Error("日志行读取结果不完整。");
+                cache.set(first, slice.rows);
+            } catch (error) {
+                if (pending.get(first) !== controller) return;
+                errors.set(first, error.name === "TimeoutError" ? "等待日志行超时。" : error.message);
+            }
+            pending.delete(first);
+            queueFrame();
+        }
+
+        function update() {
+            frame = 0;
+            const firstVisible = Math.max(0, Math.min(search.rows - 1, Math.floor(logicalTop / rowHeight)));
+            const afterVisible = Math.min(search.rows, Math.ceil((logicalTop + viewportHeight) / rowHeight));
+            const first = Math.max(0, firstVisible - rowBuffer);
+            const after = Math.min(search.rows, Math.max(firstVisible + 1, afterVisible) + rowBuffer);
+            const top = physicalTop - logicalTop + first * rowHeight;
+            windowRows.style.top = `${top}px`;
+            if (compressed) windowRows.style.maxHeight = `${physicalHeight - top}px`;
+
+            const firstSlice = Math.floor(Math.max(0, firstVisible - dataBuffer) / sliceSize) * sliceSize;
+            const afterSlice = Math.min(search.rows, Math.max(firstVisible + 1, afterVisible) + dataBuffer);
+            for (const key of cache.keys()) if (key < firstSlice || key >= afterSlice) cache.delete(key);
+            for (const key of errors.keys()) if (key < firstSlice || key >= afterSlice) errors.delete(key);
+            for (const [key, controller] of pending) {
+                if (key >= firstSlice && key < afterSlice) continue;
+                pending.delete(key);
+                controller.abort();
+            }
+
+            let loading = false;
+            let failure = "";
+            let changed = false;
+            for (const [index, entry] of rendered) {
+                if (index >= first && index < after) continue;
+                entry.node.remove();
+                rendered.delete(index);
+                changed = true;
+            }
+            let reference = windowRows.firstChild;
+            for (let index = first; index < after; index += 1) {
+                const key = Math.floor(index / sliceSize) * sliceSize;
+                const row = cache.get(key)?.[index - key];
+                if (index >= firstVisible && index < afterVisible && !row) {
+                    if (errors.has(key)) failure ||= errors.get(key);
+                    else loading = true;
+                }
+                const current = rendered.get(index);
+                if (current && current.row === row) {
+                    reference = current.node.nextSibling;
+                    continue;
+                }
+                const node = row ? resultRow(row, search.raw) : element("div");
+                if (!row) {
+                    node.style.height = `${rowHeight}px`;
+                    node.setAttribute("aria-hidden", "true");
+                }
+                if (current) {
+                    reference = current.node.nextSibling;
+                    current.node.replaceWith(node);
+                } else {
+                    windowRows.insertBefore(node, reference);
+                }
+                rendered.set(index, {row, node});
+                changed = true;
+            }
+            if (changed) {
+                const width = windowRows.offsetWidth;
+                if (width > results.clientWidth && width > widest) {
+                    widest = width;
+                    windowRows.style.minWidth = `max(100%, ${width}px)`;
+                }
+            }
+
+            const status = failure || (loading ? "正在加载当前行…" : "");
+            if (indicatorText.textContent !== status) indicatorText.textContent = status;
+            indicator.hidden = !status;
+            results.setAttribute("aria-busy", String(loading));
+            if (settle && loading) return;
+            for (let key = firstSlice; key < afterSlice; key += sliceSize) {
+                if (!cache.has(key) && !pending.has(key) && !errors.has(key)) loadSlice(key);
+            }
+        }
+
+        const observer = new ResizeObserver(() => {
+            viewportHeight = results.clientHeight;
+            scrollTo(logicalTop);
+        });
+        observer.observe(results);
+        results.addEventListener("scroll", handleScroll, {passive: true});
+        if (compressed) {
+            results.addEventListener("wheel", handleWheel, {passive: false});
+            results.addEventListener("keydown", handleKey);
+        }
+        scrollTo(0);
+
+        return () => {
+            observer.disconnect();
+            results.removeEventListener("scroll", handleScroll);
+            results.removeEventListener("wheel", handleWheel);
+            results.removeEventListener("keydown", handleKey);
+            cancelAnimationFrame(frame);
+            clearTimeout(settle);
+            for (const controller of pending.values()) controller.abort();
+            pending.clear();
+        };
     }
 
     function initialize(data) {
@@ -73,6 +287,7 @@
         const regex = byId("log-search-regex");
         const matchCase = byId("log-search-case");
         const wholeWord = byId("log-search-word");
+        const highlight = byId("log-search-highlight");
         const submit = byId("log-search-submit");
         const browse = byId("log-search-browse");
         const cancel = byId("log-search-cancel");
@@ -80,10 +295,6 @@
         const historySelect = byId("log-search-history");
         const clearHistory = byId("log-search-clear-history");
         const results = byId("log-search-results");
-        const pagination = byId("log-search-pagination");
-        const prev = byId("log-search-prev");
-        const next = byId("log-search-next");
-        const pageLabel = byId("log-search-page");
         const fileGroups = ["upper", "kernel"].map(kind => ({
             kind,
             all: byId(`log-search-${kind}-all`),
@@ -94,8 +305,7 @@
             selection: new Map(),
         }));
         let activeSearch = null;
-        let result = null;
-        let loadingPage = false;
+        let disposeResult;
         let history = [];
         let historyRequest = 0;
         let clearingHistory = false;
@@ -118,17 +328,14 @@
 
         function renderControls() {
             const hasFiles = fileGroups.some(group => group.all.checked || group.all.indeterminate);
-            const busy = Boolean(activeSearch) || loadingPage;
+            const busy = Boolean(activeSearch);
             submit.disabled = !hasFiles || busy || clearingHistory;
             browse.disabled = !hasFiles || busy || clearingHistory;
             cancel.hidden = !activeSearch;
             cancel.disabled = !activeSearch?.id || activeSearch.cancelled;
-            pagination.hidden = !result || result.pages < 2;
-            prev.disabled = busy || !result || result.page === 0;
-            next.disabled = busy || !result || result.page + 1 >= result.pages;
             historySelect.disabled = !history.length || clearingHistory;
             clearHistory.disabled = !history.length || clearingHistory || Boolean(activeSearch);
-            results.setAttribute("aria-busy", String(busy));
+            if (!disposeResult) results.setAttribute("aria-busy", String(busy));
         }
 
         function renderGroupSelection(group) {
@@ -240,15 +447,17 @@
             }
         });
 
-        function displayPage(search, page) {
-            result = {...search, page: page.page};
-            const rows = page.groups.map(group => resultGroup(group, search.raw));
-            results.replaceChildren(...(rows.length ? rows : [element("p", "log-search-empty",
-                search.raw ? "所选日志没有可显示的内容。" : "没有找到匹配的日志。",
-            )]));
+        function resetResult(text) {
+            disposeResult?.();
+            disposeResult = undefined;
+            results.replaceChildren(element("p", "log-search-empty", text));
             results.scrollTop = 0;
             results.scrollLeft = 0;
-            pageLabel.textContent = `${number.format(page.page + 1)} / ${number.format(search.pages)}`;
+        }
+
+        function displayResult(search) {
+            if (search.rows) disposeResult = virtualizeResults(results, search);
+            else resetResult(search.raw ? "所选日志没有可显示的内容。" : "没有找到匹配的日志。");
             const summary = search.raw
                 ? `共 ${number.format(search.lines)} 行。`
                 : `匹配 ${number.format(search.matches)} 次，涉及 ${number.format(search.lines)} 行。`;
@@ -258,7 +467,7 @@
         }
 
         async function startSearch(pattern) {
-            if (activeSearch || loadingPage || clearingHistory) return;
+            if (activeSearch || clearingHistory) return;
             const files = selectedFiles();
             if (!files.upper.length && !files.kernel.length) return;
             const task = {id: null, cancelled: false};
@@ -268,23 +477,22 @@
             try {
                 let {search, history_warning: historyWarning} = await request("search-logs", {
                     files, pattern, regex: regex.checked, match_case: matchCase.checked, whole_word: wholeWord.checked,
+                    highlight: Boolean(pattern) && highlight.checked,
                 });
                 task.id = search.id;
-                result = null;
-                results.replaceChildren(element("p", "log-search-empty", "日志内容将显示在这里。"));
+                resetResult("日志内容将显示在这里。");
                 renderControls();
                 if (pattern) refreshHistory();
+                let delay = 70;
                 while (!search.done && !task.cancelled) {
-                    await new Promise(resolve => setTimeout(resolve, 200));
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay = 200;
                     if (task.cancelled) return;
                     ({search} = await request(`search-logs/${task.id}`));
                 }
                 if (task.cancelled) return;
-                if (search.error && !search.pages) throw new Error(search.error);
-                const page = search.pages
-                    ? await request(`search-logs/${task.id}/0`)
-                    : {page: 0, groups: []};
-                if (!task.cancelled) displayPage({...search, raw: !pattern, historyWarning}, page);
+                if (search.error && !search.rows) throw new Error(search.error);
+                displayResult({...search, raw: !pattern, historyWarning});
             } catch (error) {
                 if (!task.cancelled) showRequestError(error);
             } finally {
@@ -292,23 +500,6 @@
                     activeSearch = null;
                     renderControls();
                 }
-            }
-        }
-
-        async function movePage(change) {
-            if (loadingPage || activeSearch || !result) return;
-            const index = result.page + change;
-            if (index < 0 || index >= result.pages) return;
-            loadingPage = true;
-            renderControls();
-            try {
-                const page = await request(`search-logs/${result.id}/${index}`);
-                displayPage(result, page);
-            } catch (error) {
-                showRequestError(error);
-            } finally {
-                loadingPage = false;
-                renderControls();
             }
         }
 
@@ -332,8 +523,6 @@
             startSearch(query.value);
         });
         browse.addEventListener("click", () => startSearch(""));
-        prev.addEventListener("click", () => movePage(-1));
-        next.addEventListener("click", () => movePage(1));
 
         updateSources(data.log_status);
         refreshHistory();

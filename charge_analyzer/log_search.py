@@ -1,20 +1,32 @@
-"""Search prepared log files and page through disk-backed results."""
+"""Search prepared logs and read indexed rows directly from the sources."""
 
-from contextlib import closing
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
+from itertools import islice
 import json
+import os
 from pathlib import Path
 import re
-import sqlite3
 import stat
+from struct import Struct, error as StructError
 import sys
+from typing import BinaryIO
 
 from .logs import _hilog_directory, _is_directory, _is_reparse_point, _log_files
 
 
-PAGE_ROWS = 200
+MAX_ROWS = 256
+_BLOCK_BYTES = 64 * 1024
+_CHECKPOINT_LINES = 512
+_MAX_SPANS = 128
+_SHORT_LINE_BYTES = 4096
+_UTF8_BOM = b"\xef\xbb\xbf"
 _OPTIONS = ("regex", "match_case", "whole_word")
 _KINDS = ("upper", "kernel")
-_DATABASE = "results.sqlite3"
+_CHECKPOINT = Struct("<Q")
+_MATCH = Struct("<QQQ")  # source byte offset, byte length, source line number
+_HIGHLIGHTED_MATCH = Struct("<QQQQI")  # plus span byte offset and count
+_SPAN = Struct("<QQ")  # start and end in Unicode codepoints
 
 
 def _compile_query(values: dict) -> re.Pattern | None:
@@ -62,9 +74,11 @@ def prepare_search(capture: Path, values: dict) -> dict:
         raise ValueError("分析条件格式无效。")
     choices = values.get("files")
     pattern = values.get("pattern")
+    highlight = values.get("highlight", True)
     if not isinstance(choices, dict) or set(choices) != set(_KINDS):
         raise ValueError("请选择要分析的上层日志或内核日志。")
-    if not isinstance(pattern, str) or any(type(values.get(option)) is not bool for option in _OPTIONS):
+    if (not isinstance(pattern, str) or type(highlight) is not bool
+            or any(type(values.get(option)) is not bool for option in _OPTIONS)):
         raise ValueError("分析条件格式无效。")
     for names in choices.values():
         if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
@@ -72,7 +86,7 @@ def prepare_search(capture: Path, values: dict) -> dict:
     if not any(choices.values()):
         raise ValueError("请至少选择一个已准备的日志文件。")
 
-    request = {"pattern": pattern, **{option: values[option] for option in _OPTIONS}}
+    request = {"pattern": pattern, "highlight": highlight, **{option: values[option] for option in _OPTIONS}}
     _compile_query(request)
     available = _plain_log_paths(capture.absolute())
     selected = []
@@ -85,92 +99,275 @@ def prepare_search(capture: Path, values: dict) -> dict:
     return {**request, "files": selected}
 
 
-def _write_results(database: sqlite3.Connection, request: dict, query: re.Pattern | None) -> dict:
-    database.executescript("""
-        CREATE TABLE files (id INTEGER PRIMARY KEY, name TEXT, kind TEXT, matches INTEGER);
-        CREATE TABLE rows (id INTEGER PRIMARY KEY, file_id INTEGER, line INTEGER, text TEXT, spans TEXT);
-    """)
-    matches = lines = 0
+def _byte_lines(stream: BinaryIO) -> Iterator[bytes]:
+    """Yield physical lines with original endings, including CR and CRLF across blocks."""
+    pending = []
+    while block := stream.read(_BLOCK_BYTES):
+        if pending and pending[-1].endswith(b"\r"):
+            if block.startswith(b"\n"):
+                pending.append(b"\n")
+                block = block[1:]
+            yield b"".join(pending)
+            pending.clear()
+        if not block:
+            continue
+
+        lines = block.splitlines(keepends=True)
+        tail = lines.pop() if not lines[-1].endswith(b"\n") else None
+        if lines and pending:
+            pending.append(lines[0])
+            lines[0] = b"".join(pending)
+            pending.clear()
+        yield from lines
+        if tail is not None:
+            pending.append(tail)
+    if pending:
+        yield b"".join(pending)
+
+
+def _line_content(record: bytes, line: int) -> bytes:
+    content = record.rstrip(b"\r\n")
+    return content.removeprefix(_UTF8_BOM) if line == 1 else content
+
+
+def _open_source(path: Path) -> BinaryIO:
+    info = path.lstat()
+    if not _is_directory(path.parent) or not stat.S_ISREG(info.st_mode) or _is_reparse_point(info):
+        raise OSError("日志文件已不可用")
+    return path.open("rb")
+
+
+def _fingerprint(stream: BinaryIO) -> list[int]:
+    info = os.fstat(stream.fileno())
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _check_source(stream: BinaryIO, fingerprint: list[int]) -> None:
+    if _fingerprint(stream) != fingerprint:
+        raise OSError("日志文件已更改，请重新查询")
+
+
+def _make_matcher(request: dict, query: re.Pattern) -> Callable[[bytes], tuple[int, list[tuple[int, int]]]]:
+    pattern = request["pattern"]
+    match_case = request["match_case"]
+    highlight = request["highlight"]
+    count_short_lines = not highlight and query.groups == 0
+    literal = None
+    if not request["regex"] and not request["whole_word"] and pattern.isascii():
+        literal = (pattern if match_case else pattern.lower()).encode("ascii")
+
+    def matches(content: bytes) -> tuple[int, list[tuple[int, int]]]:
+        if literal is not None and content.isascii():
+            text = content if match_case else content.lower()
+            count = text.count(literal)
+            spans = []
+            if highlight and 0 < count <= _MAX_SPANS:
+                end = 0
+                for _ in range(count):
+                    start = text.index(literal, end)
+                    end = start + len(literal)
+                    spans.append((start, end))
+            return count, spans
+
+        text = content.decode("utf-8", errors="replace")
+        # Count in the regex engine for ordinary short lines. Stream longer lines
+        # and matches with capture groups to avoid a large temporary list.
+        if count_short_lines and len(content) <= _SHORT_LINE_BYTES:
+            return len(query.findall(text)), []
+        found = query.finditer(text)
+        first = next(found, None)
+        if first is None:
+            return 0, []
+        if not highlight:
+            return 1 + sum(1 for _ in found), []
+        spans = [first.span()]
+        spans.extend(match.span() for match in islice(found, _MAX_SPANS - 1))
+        remaining = sum(1 for _ in found)
+        return len(spans) + remaining, [] if remaining else spans
+
+    return matches
+
+
+def _index_raw(stream: BinaryIO, index: BinaryIO) -> int:
+    offset = 0
+    lines = 0
+    for lines, record in enumerate(_byte_lines(stream), start=1):
+        if lines == 1 and record == _UTF8_BOM:
+            return 0
+        if (lines - 1) % _CHECKPOINT_LINES == 0:
+            index.write(_CHECKPOINT.pack(offset))
+        offset += len(record)
+    return lines
+
+
+def _index_matches(stream: BinaryIO, index: BinaryIO, highlights: BinaryIO | None,
+                   match: Callable[[bytes], tuple[int, list[tuple[int, int]]]]) -> tuple[int, int]:
+    offset = lines = matches = span_offset = 0
+    for line, record in enumerate(_byte_lines(stream), start=1):
+        if line == 1 and record == _UTF8_BOM:
+            break
+        size = len(record)
+        count, spans = match(_line_content(record, line))
+        if count:
+            if highlights is not None:
+                index.write(_HIGHLIGHTED_MATCH.pack(offset, size, line, span_offset, len(spans)))
+                if spans:
+                    encoded = b"".join(_SPAN.pack(start, end) for start, end in spans)
+                    highlights.write(encoded)
+                    span_offset += len(encoded)
+            else:
+                index.write(_MATCH.pack(offset, size, line))
+            lines += 1
+            matches += count
+        offset += size
+    return lines, matches
+
+
+def _write_index(search_dir: Path, request: dict, query: re.Pattern | None) -> tuple[dict, dict]:
+    raw = query is None
+    highlight = request["highlight"] and not raw
+    match = _make_matcher(request, query) if query is not None else None
+    sources = []
     errors = []
-    for file_id, source in enumerate(request["files"], start=1):
-        path = Path(source["path"])
-        file_matches = 0
+    rows = lines = matches = 0
+    for number, source in enumerate(request["files"]):
+        index_path = search_dir / f"{number}.idx"
+        highlight_path = search_dir / f"{number}.spans"
         try:
-            info = path.lstat()
-            if not _is_directory(path.parent) or not stat.S_ISREG(info.st_mode) or _is_reparse_point(info):
-                raise OSError("日志文件已不可用")
-            with path.open(encoding="utf-8-sig", errors="replace") as stream:
-                for line_number, line in enumerate(stream, start=1):
-                    text = line.removesuffix("\n")
-                    spans = [] if query is None else [match.span() for match in query.finditer(text)]
-                    if query is not None and not spans:
-                        continue
-                    database.execute("INSERT INTO rows (file_id,line,text,spans) VALUES (?,?,?,?)", (
-                        file_id, line_number, text, json.dumps(spans, separators=(",", ":")),
-                    ))
-                    lines += 1
-                    file_matches += len(spans)
+            if not highlight:
+                highlight_path.unlink(missing_ok=True)
+            with ExitStack() as opened:
+                stream = opened.enter_context(_open_source(Path(source["path"])))
+                fingerprint = _fingerprint(stream)
+                index = opened.enter_context(index_path.open("wb"))
+                if match is None:
+                    file_lines, file_matches = _index_raw(stream, index), 0
+                else:
+                    spans = opened.enter_context(highlight_path.open("wb")) if highlight else None
+                    file_lines, file_matches = _index_matches(stream, index, spans, match)
+                _check_source(stream, fingerprint)
         except OSError as error:
             errors.append(f"{source['name']}：{error.strerror or error}")
-        database.execute("INSERT INTO files VALUES (?,?,?,?)", (file_id, source["name"], source["kind"], file_matches))
-        matches += file_matches
-    return {
-        "matches": matches,
-        "lines": lines,
-        "pages": (lines + PAGE_ROWS - 1) // PAGE_ROWS,
-        "error": "日志读取失败：" + "；".join(errors) if errors else None,
-    }
+            index_path.unlink(missing_ok=True)
+            highlight_path.unlink(missing_ok=True)
+            continue
+
+        if file_lines:
+            sources.append({**source, "number": number, "start": rows, "fingerprint": fingerprint,
+                            "lines": file_lines, "matches": file_matches})
+            rows += file_lines + 1
+            lines += file_lines
+            matches += file_matches
+    summary = {"matches": matches, "lines": lines, "rows": rows,
+               "error": "日志读取失败：" + "；".join(errors) if errors else None}
+    return summary, {"rows": rows, "files": sources, "raw": raw, "highlight": highlight}
+
+
+def _save_json(path: Path, data: dict) -> None:
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(data, ensure_ascii=True), encoding="utf-8")
+    temporary.replace(path)
 
 
 def run_search(search_dir: Path) -> dict:
     """Run a previously validated request inside the search worker."""
-    working_db = search_dir / "results.tmp.sqlite3"
     try:
         request = json.loads((search_dir / "request.json").read_text(encoding="utf-8"))
+        request.setdefault("highlight", True)
         query = _compile_query(request)
-        working_db.unlink(missing_ok=True)
-        with closing(sqlite3.connect(working_db)) as database, database:
-            result = _write_results(database, request, query)
-        working_db.replace(search_dir / _DATABASE)
-    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as error:
-        result = {"matches": 0, "lines": 0, "pages": 0, "error": f"日志分析失败：{error}"}
-    finally:
-        working_db.unlink(missing_ok=True)
-
-    result_path = search_dir / "result.json"
-    temporary = result_path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(result, ensure_ascii=True), encoding="utf-8")
-    temporary.replace(result_path)
+        result, index = _write_index(search_dir, request, query)
+    except (OSError, ValueError, KeyError, TypeError, StructError) as error:
+        result = {"matches": 0, "lines": 0, "rows": 0, "error": f"日志分析失败：{error}"}
+        index = {"rows": 0, "files": []}
+    _save_json(search_dir / "index.json", index)
+    _save_json(search_dir / "result.json", result)
     return result
 
 
-def read_page(search_dir: Path, page: int) -> dict:
-    """Read one result page in file order, with exact one-based source line numbers."""
-    result = json.loads((search_dir / "result.json").read_text(encoding="utf-8"))
-    pages = result["pages"]
-    if type(page) is not int or not 0 <= page < max(1, pages):
-        raise ValueError("结果页码超出范围。")
+def _read_exact(stream: BinaryIO, size: int) -> bytes:
+    data = stream.read(size)
+    if len(data) != size:
+        raise OSError("分析索引或日志文件已更改，请重新查询")
+    return data
 
-    groups = []
-    if pages:
-        start = page * PAGE_ROWS + 1
-        database_uri = (search_dir / _DATABASE).absolute().as_uri() + "?mode=ro"
+
+def _display_line(line: int, record: bytes, spans: list) -> dict:
+    return {"line": line, "text": _line_content(record, line).decode("utf-8", errors="replace"), "spans": spans}
+
+
+def _read_raw(stream: BinaryIO, index: BinaryIO, start: int, count: int) -> Iterator[dict]:
+    checkpoint, skip = divmod(start, _CHECKPOINT_LINES)
+    index.seek(checkpoint * _CHECKPOINT.size)
+    offset, = _CHECKPOINT.unpack(_read_exact(index, _CHECKPOINT.size))
+    stream.seek(offset)
+    records = islice(_byte_lines(stream), skip, skip + count)
+    read = 0
+    for read, record in enumerate(records, start=1):
+        yield _display_line(start + read, record, [])
+    if read != count:
+        raise OSError("日志文件已更改，请重新查询")
+
+
+def _read_matches(stream: BinaryIO, index: BinaryIO, highlights: BinaryIO | None,
+                  start: int, count: int) -> Iterator[dict]:
+    layout = _HIGHLIGHTED_MATCH if highlights is not None else _MATCH
+    index.seek(start * layout.size)
+    position = 0
+    for record in layout.iter_unpack(_read_exact(index, count * layout.size)):
+        offset, size, line, *span_location = record
+        if offset != position:
+            stream.seek(offset)
+        contents = _read_exact(stream, size)
+        position = offset + size
+        spans = []
+        if highlights is not None:
+            span_offset, span_count = span_location
+            if span_count:
+                highlights.seek(span_offset)
+                encoded = _read_exact(highlights, span_count * _SPAN.size)
+                spans = [list(span) for span in _SPAN.iter_unpack(encoded)]
+        yield _display_line(line, contents, spans)
+
+
+def read_rows(search_dir: Path, start: int, count: int) -> dict:
+    """Read a contiguous range of file headers and log lines in result order."""
+    if type(start) is not int or start < 0 or type(count) is not int or not 1 <= count <= MAX_ROWS:
+        raise ValueError("结果行范围无效。")
+    index = json.loads((search_dir / "index.json").read_text(encoding="utf-8"))
+    if start > index["rows"]:
+        raise ValueError("结果行范围无效。")
+
+    rows = []
+    end = min(start + count, index["rows"])
+    for source in index["files"]:
+        header = source["start"]
+        first = max(0, start - header - 1)
+        last = min(source["lines"], end - header - 1)
+        if header >= end:
+            break
+        if header < start and first >= last:
+            continue
+
         try:
-            with closing(sqlite3.connect(database_uri, uri=True)) as database:
-                rows = database.execute("""
-                    SELECT files.id, files.name, files.kind, files.matches, rows.line, rows.text, rows.spans
-                    FROM rows JOIN files ON rows.file_id = files.id
-                    WHERE rows.id BETWEEN ? AND ? ORDER BY rows.id
-                """, (start, start + PAGE_ROWS - 1))
-                previous = None
-                for file_id, name, kind, matches, line, text, spans in rows:
-                    if file_id != previous:
-                        groups.append({"name": name, "kind": kind, "matches": matches, "rows": []})
-                        previous = file_id
-                    groups[-1]["rows"].append({"line": line, "text": text, "spans": json.loads(spans)})
-        except sqlite3.Error as error:
-            raise OSError(f"无法读取分析结果：{error}") from error
-    return {"page": page, "pages": pages, "groups": groups}
+            with ExitStack() as opened:
+                stream = opened.enter_context(_open_source(Path(source["path"])))
+                _check_source(stream, source["fingerprint"])
+                if start <= header:
+                    rows.append({key: source[key] for key in ("name", "kind", "matches")})
+                if first < last:
+                    number = source["number"]
+                    positions = opened.enter_context((search_dir / f"{number}.idx").open("rb"))
+                    if index["raw"]:
+                        rows.extend(_read_raw(stream, positions, first, last - first))
+                    else:
+                        spans = (opened.enter_context((search_dir / f"{number}.spans").open("rb"))
+                                 if index["highlight"] else None)
+                        rows.extend(_read_matches(stream, positions, spans, first, last - first))
+                _check_source(stream, source["fingerprint"])
+        except (OSError, StructError) as error:
+            raise OSError(f"无法读取分析结果中的 {source['name']}，请重新查询。") from error
+
+    return {"start": start, "rows": rows}
 
 
 if __name__ == "__main__":

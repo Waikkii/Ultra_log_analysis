@@ -1385,10 +1385,12 @@ h2 {
 }
 
 .log-search-results {
+  --log-result-row-height: 28px;
+  position: relative;
   height: clamp(420px, 66vh, 850px);
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
-  padding-bottom: 8px;
   background: #fbfcfe;
   border-top: 1px solid var(--border);
   border-end-start-radius: 13px;
@@ -1406,17 +1408,61 @@ h2 {
   line-height: 1.55;
 }
 
-.log-result-file-heading {
+.log-result-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+.log-result-viewport-status {
   position: sticky;
-  inset-block-start: 0;
   z-index: 1;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.log-result-viewport-status > span {
+  position: absolute;
+  inset-block-start: 8px;
+  inset-inline-start: 8px;
+  width: max-content;
+  max-width: min(240px, calc(100vw - 56px));
+  padding: 6px 9px;
+  color: var(--muted);
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.log-result-window {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: max-content;
+  min-width: 100%;
+  overflow: clip;
+}
+
+.log-result-file-heading,
+.log-result-line {
+  height: var(--log-result-row-height);
+  white-space: pre;
+}
+
+.log-result-file-heading {
+  display: flex;
+  align-items: center;
   margin: 0;
-  padding: 8px 12px;
+  padding-inline: 12px;
   color: #195537;
   background: #e7f4eb;
   border-block: 1px solid #d3e7d9;
   font: 700 13px/1.45 ui-monospace, Consolas, monospace;
-  overflow-wrap: anywhere;
 }
 
 .log-result-file-count {
@@ -1425,13 +1471,15 @@ h2 {
 
 .log-result-line {
   display: grid;
-  grid-template-columns: 8ch minmax(0, 1fr);
+  grid-template-columns: calc(10ch + 16px) minmax(max-content, 1fr);
   border-bottom: 1px solid #eaf0f6;
   font: 12px/1.55 ui-monospace, Consolas, "Microsoft YaHei UI", monospace;
 }
 
 .log-result-line-number {
-  padding: 3px 8px;
+  display: grid;
+  align-items: center;
+  padding-inline: 8px;
   color: var(--muted);
   background: #f3f7fb;
   border-inline-end: 1px solid var(--border);
@@ -1440,11 +1488,9 @@ h2 {
 }
 
 .log-result-line-text {
-  min-width: 0;
+  align-self: center;
   margin: 0;
-  padding: 3px 9px;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  padding-inline: 9px;
   tab-size: 4;
   font: inherit;
 }
@@ -1457,19 +1503,6 @@ h2 {
 
 .log-result-line-text mark:empty {
   border-inline-start: 1px solid #ae2622;
-}
-
-.log-search-pagination {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-items: center;
-  gap: 8px 12px;
-  padding: 9px 16px;
-  color: var(--muted);
-  border-top: 1px solid var(--border);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 760px) {

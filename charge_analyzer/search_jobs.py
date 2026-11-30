@@ -1,4 +1,4 @@
-"""Run log searches in child processes and serve pages from their temporary results."""
+"""Run log searches in child processes and serve ranges from their temporary indexes."""
 
 from dataclasses import dataclass
 import json
@@ -10,7 +10,7 @@ import sys
 from threading import Lock
 from time import monotonic
 
-from .log_search import read_page
+from .log_search import read_rows
 
 
 SEARCH_SECONDS = 120
@@ -81,7 +81,7 @@ class SearchJobs:
             except (OSError, ValueError):
                 job.result = {"error": f"日志查询未能完成（退出码 {code}）。"}
 
-    def inspect(self, index: int, job_id: str, *, page: int | None = None, cancel: bool = False) -> dict | None:
+    def inspect(self, index: int, job_id: str, *, window: tuple[int, int] | None = None, cancel: bool = False) -> dict | None:
         with self._lock:
             job = self._jobs.get(index)
             if job is None or job.id != job_id:
@@ -91,17 +91,17 @@ class SearchJobs:
                 self._stop(job)
                 shutil.rmtree(job.directory, ignore_errors=True)
                 job.result = {"error": "查询已取消。"}
-            if page is not None:
-                if job.result is None or "pages" not in job.result:
+            if window is not None:
+                if job.result is None or "rows" not in job.result:
                     raise ValueError("没有可查看的查询结果。")
-                return read_page(job.directory, page)
+                return read_rows(job.directory, *window)
             return {
                 "search": {
                     "id": job.id,
                     "done": job.result is not None,
                     "matches": 0,
                     "lines": 0,
-                    "pages": 0,
+                    "rows": 0,
                     "error": None,
                     **(job.result or {}),
                 }

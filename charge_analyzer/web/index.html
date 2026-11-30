@@ -205,10 +205,11 @@
                 <button id="log-search-cancel" class="button" type="button" hidden>取消搜索</button>
               </div>
               <div class="log-search-settings">
-                <div class="log-search-flags" role="group" aria-label="匹配方式">
+                <div class="log-search-flags" role="group" aria-label="匹配与显示">
                   <label><input id="log-search-case" type="checkbox">区分大小写</label>
                   <label><input id="log-search-regex" type="checkbox" checked>正则表达式</label>
                   <label><input id="log-search-word" type="checkbox">全词匹配</label>
+                  <label><input id="log-search-highlight" type="checkbox">匹配高亮</label>
                 </div>
                 <div class="log-search-shortcuts">
                   <select id="log-search-history" aria-label="搜索历史">
@@ -225,11 +226,6 @@
           <div id="log-search-results" class="log-search-results" role="region" aria-label="日志内容" tabindex="0">
             <p class="log-search-empty">选择日志后搜索，或查看原始日志。</p>
           </div>
-          <nav id="log-search-pagination" class="log-search-pagination" aria-label="日志内容分页" hidden>
-            <button id="log-search-prev" class="button" type="button" disabled>上一页</button>
-            <span id="log-search-page" aria-live="polite"></span>
-            <button id="log-search-next" class="button" type="button" disabled>下一页</button>
-          </nav>
         </div>
       </div>
 

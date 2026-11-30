@@ -23,7 +23,9 @@ from .search_jobs import SearchJobs
 
 IDLE_SECONDS = 300
 LOG_ACTIONS = ("decrypt-upper", "unpack-kernel")
-SEARCH_ITEM = re.compile(r"search-logs/([A-Za-z0-9_-]{16})(?:/(cancel|[0-9]{1,12}))?")
+SEARCH_ITEM = re.compile(
+    r"search-logs/(?P<id>[A-Za-z0-9_-]{16})(?:/(?P<cancel>cancel)|/(?P<start>[0-9]{1,12})/(?P<count>[0-9]{1,3}))?"
+)
 
 
 @dataclass
@@ -146,16 +148,21 @@ def serve_reports(
                     })
                 elif action == "search-history":
                     payload = {"history": load_history()}
-                elif search_item and search_item[2] != "cancel":
-                    page = int(search_item[2]) if search_item[2] is not None else None
-                    payload = searches.inspect(index, search_item[1], page=page)
+                elif search_item and search_item["cancel"] is None:
+                    window = None
+                    if search_item["start"] is not None:
+                        window = (int(search_item["start"]), int(search_item["count"]))
+                    payload = searches.inspect(index, search_item["id"], window=window)
                     if payload is None:
                         self.respond(404, {"error": "找不到这次查询，请重新查询。"})
                         return
                 else:
                     self.respond(405, {"error": "此操作需要通过页面按钮发起。"})
                     return
-            except (OSError, ValueError) as error:
+            except ValueError as error:
+                self.respond(400 if search_item else 500, {"error": str(error)})
+                return
+            except OSError as error:
                 self.respond(500, {"error": str(error)})
                 return
             self.respond(200, payload)
@@ -167,7 +174,7 @@ def serve_reports(
                 return
             index, action = target
             search_item = SEARCH_ITEM.fullmatch(action or "")
-            cancel_search = search_item is not None and search_item[2] == "cancel"
+            cancel_search = search_item is not None and search_item["cancel"] is not None
             if action not in (*LOG_ACTIONS, "search-logs", "search-history") and not cancel_search:
                 self.respond(405, {"error": "此地址不支持写入操作。"})
                 return
@@ -208,7 +215,7 @@ def serve_reports(
                 return
 
             if cancel_search:
-                payload = searches.inspect(index, search_item[1], cancel=True)
+                payload = searches.inspect(index, search_item["id"], cancel=True)
                 if payload is None:
                     self.respond(404, {"error": "找不到这次查询。"})
                 else:
