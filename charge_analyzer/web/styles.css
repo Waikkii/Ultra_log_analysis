@@ -365,6 +365,12 @@ h1 {
   margin-top: 10px;
 }
 
+.log-preparation-row .log-operation-progress:not(:empty) {
+  margin-top: 4px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
 .series-panel {
   display: flex;
   flex-direction: column;

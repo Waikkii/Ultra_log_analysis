@@ -21,6 +21,14 @@ def _registry():
     return winreg
 
 
+def _remove_menu(registry, key_path: str) -> None:
+    for path in (rf"{key_path}\command", key_path):
+        try:
+            registry.DeleteKey(registry.HKEY_CURRENT_USER, path)
+        except FileNotFoundError:
+            pass
+
+
 def install_context_menu(entrypoint: Path) -> None:
     registry = _registry()
     script = entrypoint.resolve(strict=True)
@@ -34,6 +42,9 @@ def install_context_menu(entrypoint: Path) -> None:
 
     for name, analyzer in ANALYZERS.items():
         key_path = rf"{_SHELL_PATH}\{_KEY_PREFIX}{name}"
+        if analyzer.parse is None:
+            _remove_menu(registry, key_path)
+            continue
         arguments = [str(executable), str(script), "analyze", name]
         if name == "charge-log":
             arguments.append("--capture")
@@ -52,9 +63,4 @@ def install_context_menu(entrypoint: Path) -> None:
 def uninstall_context_menu() -> None:
     registry = _registry()
     for name in ANALYZERS:
-        key_path = rf"{_SHELL_PATH}\{_KEY_PREFIX}{name}"
-        for path in (rf"{key_path}\command", key_path):
-            try:
-                registry.DeleteKey(registry.HKEY_CURRENT_USER, path)
-            except FileNotFoundError:
-                pass
+        _remove_menu(registry, rf"{_SHELL_PATH}\{_KEY_PREFIX}{name}")

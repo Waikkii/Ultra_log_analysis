@@ -1,7 +1,7 @@
 """Find capture folders and prepare their system and kernel logs."""
 
 from collections import deque
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 import gzip
 import os
@@ -67,11 +67,26 @@ def _log_files(folder: Path) -> Iterator[tuple[str, str, int, str]]:
             yield kind, entry.name.rsplit(".", 1)[0] + ".txt", int(start.timestamp()) * 1000, extension
 
 
-def log_status(capture: Path) -> dict:
-    """Inventory exact basename matches for the two hilog streams."""
+def _hilog_directory(capture: Path) -> Path:
     hilog = capture / "hilog"
     if not _is_directory(hilog):
         raise NotADirectoryError(f"找不到 hilog 目录：{hilog}")
+    return hilog
+
+
+def encrypted_upper_files(capture: Path) -> list[Path]:
+    """List original archives for the upper log stream."""
+    hilog = _hilog_directory(capture)
+    return sorted(
+        (hilog / name).with_suffix(".gz")
+        for kind, name, _, extension in _log_files(hilog)
+        if kind == "hilog" and extension == "gz"
+    )
+
+
+def log_status(capture: Path) -> dict:
+    """Inventory exact basename matches for the two hilog streams."""
+    hilog = _hilog_directory(capture)
 
     upper = {}
     kernel = {}
@@ -125,17 +140,24 @@ def _unpack_file(source: Path, target: Path) -> bool:
             temporary.unlink(missing_ok=True)
 
 
-def unpack_kernel(capture: Path, start: int, end: int) -> list[str]:
+def unpack_kernel(
+    capture: Path, start: int, end: int, *, progress: Callable[[int, int, int], None] | None = None
+) -> list[str]:
     """Extract pending kernel logs whose periods intersect the selected window."""
     if type(start) is not int or type(end) is not int or start > end:
         raise ValueError("请选择有效的分析时间窗口。")
 
     hilog = capture / "hilog"
+    pending = [
+        entry for entry in log_status(capture)["kernel"]
+        if not entry["ready"] and entry["start"] <= end and (entry["end"] is None or entry["end"] > start)
+    ]
+    total = len(pending)
+    if progress is not None:
+        progress(0, total, 0)
     extracted = []
     failures = []
-    for entry in log_status(capture)["kernel"]:
-        if entry["ready"] or entry["start"] > end or (entry["end"] is not None and entry["end"] <= start):
-            continue
+    for processed, entry in enumerate(pending, start=1):
         target = hilog / entry["name"]
         source = target.with_suffix(".gz")
         try:
@@ -143,6 +165,8 @@ def unpack_kernel(capture: Path, start: int, end: int) -> list[str]:
                 extracted.append(target.name)
         except (OSError, EOFError, zlib.error) as error:
             failures.append(f"{source.name}：{error}")
+        if progress is not None:
+            progress(processed, total, len(failures))
     if failures:
         raise OSError("内核日志解压失败：" + "；".join(failures))
     return extracted

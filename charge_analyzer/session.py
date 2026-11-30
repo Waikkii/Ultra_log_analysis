@@ -1,31 +1,75 @@
 """Serve the report and its log operations on a private loopback session."""
 
 from collections.abc import Callable
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
 import secrets
 import sys
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 import webbrowser
 
+from .decrypt import decrypt_upper
 from .logs import log_status, unpack_kernel
 from .report import render_report
 
 
 IDLE_SECONDS = 300
+LOG_ACTIONS = ("decrypt-upper", "unpack-kernel")
+
+
+@dataclass
+class _Operation:
+    id: str
+    action: str
+    processed: int = 0
+    total: int = 0
+    failed: int = 0
+    done: bool = False
+    count: int = 0
+    error: str | None = None
 
 
 def serve_reports(
     root: Path, captures: list[Path], read_report: Callable[[Path], dict], first_report: dict
 ) -> bool:
     token = secrets.token_urlsafe(24)
-    route = re.compile(rf"/{token}/([0-9]+)/(status|unpack-kernel)?")
+    route = re.compile(rf"/{token}/([0-9]+)/(status|operation|decrypt-upper|unpack-kernel)?")
     labels = [str(path.relative_to(root)) if path != root else f"{path.name}（所选目录）" for path in captures]
     activity = monotonic()
     operation_lock = Lock()
+    operations: dict[int, _Operation] = {}
+    active: int | None = None
+
+    def run_operation(index: int, operation: _Operation, start: int, end: int) -> None:
+        nonlocal activity, active
+
+        def progress(processed: int, total: int, failed: int) -> None:
+            with operation_lock:
+                operation.processed = processed
+                operation.total = total
+                operation.failed = failed
+
+        error = None
+        try:
+            if operation.action == "decrypt-upper":
+                files = decrypt_upper(captures[index], progress=progress)
+            else:
+                files = unpack_kernel(captures[index], start, end, progress=progress)
+            count = len(files)
+        except Exception as failure:
+            error = str(failure) or type(failure).__name__
+            count = operation.processed - operation.failed
+
+        with operation_lock:
+            operation.count = count
+            operation.error = error
+            operation.done = True
+            activity = monotonic()
+            active = None
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
@@ -74,6 +118,10 @@ def serve_reports(
             try:
                 if action == "status":
                     payload = log_status(capture)
+                elif action == "operation":
+                    with operation_lock:
+                        job = operations.get(index)
+                        payload = {"operation": asdict(job) if job is not None else None}
                 elif action is None:
                     report = first_report if index == 0 else read_report(capture)
                     payload = render_report({
@@ -90,40 +138,52 @@ def serve_reports(
             self.respond(200, payload)
 
         def do_POST(self) -> None:
-            nonlocal activity
+            nonlocal active
             target = self.target()
             if target is None:
                 return
             index, action = target
-            if action != "unpack-kernel":
+            if action not in LOG_ACTIONS:
                 self.respond(405, {"error": "此地址不支持写入操作。"})
                 return
             if self.headers.get("Origin") != f"http://{address}":
-                self.respond(403, {"error": "请从本机分析页面发起解压。"})
+                self.respond(403, {"error": "请从本机分析页面发起日志处理。"})
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 0 < length <= 512 or self.headers.get_content_type() != "application/json":
                     raise ValueError
-                window = json.loads(self.rfile.read(length))
-                if not isinstance(window, dict):
-                    raise ValueError
-                start, end = window.get("start"), window.get("end")
-                if type(start) is not int or type(end) is not int or start > end:
+                values = json.loads(self.rfile.read(length))
+                if not isinstance(values, dict):
                     raise ValueError
             except (OSError, ValueError):
-                self.respond(400, {"error": "请选择有效的分析时间窗口。"})
+                self.respond(400, {"error": "日志处理请求的数据格式无效。"})
                 return
 
-            try:
-                with operation_lock:
-                    files = unpack_kernel(captures[index], start, end)
-            except (OSError, ValueError) as error:
-                self.respond(500, {"error": str(error)})
+            start, end = 0, 0
+            if action == "unpack-kernel":
+                start, end = values.get("start"), values.get("end")
+                if type(start) is not int or type(end) is not int or start > end:
+                    self.respond(400, {"error": "请选择有效的分析时间窗口。"})
+                    return
+
+            with operation_lock:
+                if active is None:
+                    job = _Operation(secrets.token_urlsafe(12), action)
+                    operations[index] = job
+                    active = index
+                    payload = {"operation": asdict(job)}
+                else:
+                    job = None
+                    payload = {"error": "已有日志处理任务运行，请等待完成。"}
+                    if active == index:
+                        payload["operation"] = asdict(operations[index])
+
+            if job is None:
+                self.respond(409, payload)
             else:
-                self.respond(200, {"count": len(files)})
-            finally:
-                activity = monotonic()
+                Thread(target=run_operation, args=(index, job, start, end), daemon=True).start()
+                self.respond(202, payload)
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         server.timeout = 1
@@ -134,7 +194,10 @@ def serve_reports(
         if not webbrowser.open(url, new=1) and sys.stdout is None:
             return False
         try:
-            while monotonic() - activity < IDLE_SECONDS or operation_lock.locked():
+            while True:
+                with operation_lock:
+                    if active is None and monotonic() - activity >= IDLE_SECONDS:
+                        break
                 server.handle_request()
         except KeyboardInterrupt:
             pass

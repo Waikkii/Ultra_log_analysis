@@ -19,33 +19,51 @@ window.LogPreparation = {
 
         let status = data.log_status;
         let range = null;
-        let connected = Boolean(session);
-        let unpacking = false;
+        let statusConnected = Boolean(session);
+        let operationConnected = Boolean(session);
+        let activeOperation = null;
+        let submitting = null;
+        let checking = false;
+        let pollTimer;
         let refreshId = 0;
+        const operations = new Map();
         const decrypt = byId("decrypt-upper");
         const unpack = byId("unpack-kernel");
         const upperStatus = byId("upper-log-status");
         const kernelStatus = byId("kernel-log-status");
         const sessionStatus = byId("log-session-status");
         const actionStatus = byId("log-action-status");
+        const upperProgress = byId("upper-log-progress");
+        const kernelProgress = byId("kernel-log-progress");
 
         function setText(node, text) {
             if (node.textContent !== text) node.textContent = text;
         }
 
+        function progressText(action, label) {
+            const operation = operations.get(action);
+            if (submitting === action || !operation?.total) return "";
+            const failed = operation.failed ? ` · 失败 ${operation.failed} 个` : "";
+            return `${label} ${operation.processed} / ${operation.total}${failed}`;
+        }
+
         function render() {
+            const running = submitting ?? activeOperation?.action;
+            const available = statusConnected && operationConnected && !running && !checking;
             const upperPending = status.upper.filter(log => !log.ready).length;
             let upperLabel = "无上层日志";
             let upperDescription = "未找到符合命名格式的上层日志。";
             if (upperPending) {
                 upperLabel = "解密上层日志";
-                upperDescription = `有 ${upperPending} 个上层日志待解密。解密命令待配置。`;
+                upperDescription = `有 ${upperPending} 个上层日志待解密。`;
             } else if (status.upper.length) {
                 upperLabel = "已全部解密";
                 upperDescription = `${status.upper.length} 个上层日志可读取。`;
             }
-            setText(decrypt, upperLabel);
+            setText(decrypt, running === "decrypt-upper" ? "正在解密…" : upperLabel);
             setText(upperStatus, upperDescription);
+            setText(upperProgress, progressText("decrypt-upper", "解密进度"));
+            decrypt.disabled = !upperPending || !available;
 
             const matches = range && range.start !== null
                 ? status.kernel.filter(log => log.start <= range.end && (log.end === null || log.end > range.start))
@@ -60,16 +78,33 @@ window.LogPreparation = {
                 kernelLabel = kernelPending ? "解压内核日志" : "已全部解压";
                 kernelDescription = `当前窗口覆盖 ${matches.length} 个内核日志，${kernelPending} 个待解压。`;
             }
-            if (unpacking) kernelLabel = "正在解压…";
             setText(kernelStatus, kernelDescription);
-            setText(unpack, kernelLabel);
-            unpack.disabled = !kernelPending || !connected || unpacking;
+            setText(unpack, running === "unpack-kernel" ? "正在解压…" : kernelLabel);
+            setText(kernelProgress, progressText("unpack-kernel", "解压进度"));
+            unpack.disabled = !kernelPending || !available;
+            picker.disabled = submitting !== null;
+
+            let connectionNotice = "";
+            if (!session) {
+                connectionNotice = "离线报告显示生成时的日志状态。要处理文件，请通过右键菜单或命令行打开本地分析页。";
+            } else if (!operationConnected && activeOperation) {
+                connectionNotice = "暂时无法更新日志处理进度，正在重试。";
+            } else if (!operationConnected || !statusConnected) {
+                connectionNotice = "无法刷新本机日志状态。请重新打开日志分析会话。";
+            }
+            setText(sessionStatus, connectionNotice);
+            sessionStatus.hidden = !connectionNotice;
         }
 
         async function request(endpoint, options) {
-            const response = await fetch(endpoint, options);
-            const result = await response.json();
-            if (!response.ok) throw new Error(result.error || `请求失败（${response.status}）`);
+            const response = await fetch(endpoint, {signal: AbortSignal.timeout?.(10_000), ...options});
+            const result = await response.json().catch(() => null);
+            if (!response.ok) {
+                const error = new Error(result?.error || `请求失败（${response.status}）`);
+                error.operation = result?.operation;
+                throw error;
+            }
+            if (!result) throw new Error("无法读取本机分析会话的响应。");
             return result;
         }
 
@@ -79,39 +114,99 @@ window.LogPreparation = {
                 const updated = await request("status");
                 if (current !== refreshId) return;
                 status = updated;
-                connected = true;
-                sessionStatus.hidden = true;
+                statusConnected = true;
             } catch {
                 if (current !== refreshId) return;
-                connected = false;
-                setText(sessionStatus, "无法刷新本机日志状态。请重新打开日志分析会话。");
-                sessionStatus.hidden = false;
+                statusConnected = false;
             }
             render();
         }
 
-        unpack.addEventListener("click", async () => {
-            unpacking = true;
-            picker.disabled = true;
-            actionStatus.hidden = true;
+        function showActionMessage(message) {
+            setText(actionStatus, message);
+            actionStatus.hidden = !message;
+        }
+
+        async function updateOperation(operation) {
+            if (!operation) {
+                if (activeOperation) {
+                    activeOperation = null;
+                    showActionMessage("无法获取上一次日志处理的结果。");
+                    await refresh();
+                }
+                return;
+            }
+
+            const previous = operations.get(operation.action);
+            const isNew = previous?.id !== operation.id;
+            operations.set(operation.action, operation);
+            activeOperation = operation.done ? null : operation;
+            if (isNew) showActionMessage("");
+            if (operation.done && (isNew || !previous.done)) {
+                const upper = operation.action === "decrypt-upper";
+                const verb = upper ? "解密" : "解压";
+                const target = upper ? "上层日志" : "内核日志";
+                showActionMessage(operation.error || `已${verb} ${operation.count} 个${target}。`);
+                await refresh();
+            }
+        }
+
+        function scheduleCheck() {
+            clearTimeout(pollTimer);
+            if (activeOperation) pollTimer = setTimeout(checkOperation, operationConnected ? 250 : 1000);
+        }
+
+        async function checkOperation() {
+            if (submitting || checking) return;
+            clearTimeout(pollTimer);
+            checking = true;
             render();
             try {
-                const result = await request("unpack-kernel", {
+                const {operation} = await request("operation");
+                operationConnected = true;
+                await updateOperation(operation);
+            } catch {
+                operationConnected = false;
+            } finally {
+                checking = false;
+                render();
+                scheduleCheck();
+            }
+        }
+
+        async function submit(action, body) {
+            if (submitting || checking || activeOperation) return;
+            submitting = action;
+            showActionMessage("");
+            render();
+            let needsCheck = false;
+            try {
+                const {operation} = await request(action, {
                     method: "POST",
                     headers: {"Content-Type": "application/json"},
-                    body: JSON.stringify(range),
+                    body: JSON.stringify(body),
                 });
-                setText(actionStatus, result.count ? `已解压 ${result.count} 个内核日志。` : "所选窗口的内核日志已解压。");
+                if (!operation) throw new Error("无法获取日志处理进度。");
+                await updateOperation(operation);
             } catch (error) {
-                setText(actionStatus, `解压失败：${error.message}`);
+                if (error.operation) {
+                    await updateOperation(error.operation);
+                } else {
+                    const message = error.name === "TimeoutError" ? "等待服务器响应超时。" : error.message;
+                    showActionMessage(message);
+                    needsCheck = true;
+                    await refresh();
+                }
             } finally {
-                await refresh();
-                unpacking = false;
-                picker.disabled = false;
-                actionStatus.hidden = false;
+                submitting = null;
                 render();
+                if (needsCheck) checkOperation();
+                else scheduleCheck();
             }
-        });
+        }
+
+        decrypt.addEventListener("click", () => submit("decrypt-upper", {}));
+        unpack.addEventListener("click", () => submit("unpack-kernel", range));
 
         let rangeRefresh;
         byId("chart-canvas").addEventListener("analysis-window-change", event => {
@@ -120,20 +215,18 @@ window.LogPreparation = {
             if (session) {
                 clearTimeout(rangeRefresh);
                 rangeRefresh = setTimeout(() => {
-                    if (!unpacking) refresh();
+                    if (!submitting && !activeOperation) refresh();
                 }, 250);
             }
         });
         if (session) {
-            window.addEventListener("focus", () => {
-                if (!unpacking) refresh();
-            });
-            setInterval(() => {
-                if (!unpacking) refresh();
-            }, 30_000);
-        } else {
-            setText(sessionStatus, "离线报告显示生成时的日志状态。要解压文件，请通过右键菜单或命令行打开本地分析页。");
-            sessionStatus.hidden = false;
+            function sync() {
+                if (!submitting && !activeOperation) refresh();
+                checkOperation();
+            }
+            window.addEventListener("focus", sync);
+            setInterval(sync, 30_000);
+            checkOperation();
         }
         render();
         byId("log-preparation").hidden = false;
