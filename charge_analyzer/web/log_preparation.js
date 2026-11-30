@@ -1,8 +1,11 @@
 window.LogPreparation = {
     initialize(data) {
-        if (!data.log_status) return;
-
         const byId = id => document.getElementById(id);
+        byId("log-preparation").hidden = false;
+        if (!data.log_status) return;
+        byId("upper-log-preparation").hidden = false;
+        byId("kernel-log-preparation").hidden = false;
+
         const session = data.log_session;
         const picker = byId("capture-select");
         if (session?.captures.length > 1) {
@@ -38,6 +41,11 @@ window.LogPreparation = {
 
         function setText(node, text) {
             if (node.textContent !== text) node.textContent = text;
+        }
+
+        function renderFileCounts() {
+            setText(byId("upper-file-count"), status.upper.length.toLocaleString("zh-CN"));
+            setText(byId("kernel-file-count"), status.kernel.length.toLocaleString("zh-CN"));
         }
 
         function progressText(action, label) {
@@ -114,6 +122,7 @@ window.LogPreparation = {
                 const updated = await request("status");
                 if (current !== refreshId) return;
                 status = updated;
+                renderFileCounts();
                 statusConnected = true;
             } catch {
                 if (current !== refreshId) return;
@@ -229,6 +238,6 @@ window.LogPreparation = {
             checkOperation();
         }
         render();
-        byId("log-preparation").hidden = false;
+        renderFileCounts();
     },
 };

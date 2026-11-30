@@ -84,7 +84,6 @@ p {
   min-width: 0;
 }
 
-.identity-content,
 .title-line {
   min-width: 0;
 }
@@ -124,12 +123,6 @@ p {
 
 :is(.brand-icon, .empty-icon) i:nth-child(3) {
   height: 21px;
-}
-
-.log-type {
-  color: #b8ccf1;
-  font: 600 12px/1.5 ui-monospace, Consolas, monospace;
-  letter-spacing: .045em;
 }
 
 h1 {
@@ -258,7 +251,7 @@ h1 {
 
 .log-summary {
   display: grid;
-  grid-template-columns: repeat(2, minmax(96px, .75fr)) minmax(0, 2fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 2fr);
   margin-bottom: 20px;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -352,6 +345,10 @@ h1 {
 .log-preparation-row h3 {
   margin: 0 0 4px;
   font-size: 13px;
+}
+
+.log-preparation-row > h3 {
+  margin-bottom: 0;
 }
 
 .log-preparation-row p,
@@ -1289,10 +1286,16 @@ h2 {
     padding: 8px 12px;
   }
 
+  .summary-item:nth-child(n + 3) {
+    border-top: 1px solid var(--border);
+  }
+
+  .summary-item:nth-child(odd) {
+    border-inline-start: 0;
+  }
+
   .summary-item-range {
     grid-column: 1 / -1;
-    border-top: 1px solid var(--border);
-    border-inline-start: 0;
   }
 
   .markers-panel {

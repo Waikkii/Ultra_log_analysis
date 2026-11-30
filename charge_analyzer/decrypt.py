@@ -62,7 +62,7 @@ def decrypt_upper(
         staged_out.mkdir()
         with subprocess.Popen(
             [str(Path(executable).absolute()), "parse", "-o", str(staged_out)],
-            cwd=capture / "hilog",
+            cwd=capture,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

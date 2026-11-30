@@ -42,7 +42,9 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     analyze.add_argument("analyzer", choices=ANALYZERS)
     analyze.add_argument("folder", type=Path)
     analyze.add_argument("--capture", action="store_true", help="在所选目录中查找同级的 charge-log 和 hilog")
-    analyze.add_argument("--output", type=Path, help="将离线 HTML 保存到指定路径（默认写入日志文件夹）")
+    analyze.add_argument(
+        "--output", type=Path, help="将离线 HTML 保存到指定路径（默认在充电日志目录的上一级生成 ChargeLogAnalysis.html）"
+    )
     analyze.add_argument("--no-open", action="store_true", help="生成图表后不打开浏览器")
     commands.add_parser("install-context-menu", help="安装 Windows 文件夹右键菜单")
     commands.add_parser("uninstall-context-menu", help="移除 Windows 文件夹右键菜单")
@@ -83,13 +85,15 @@ def analyze(args: argparse.Namespace) -> int:
         if expected_interval is not None:
             data["gaps"] = find_gaps(data["rows"], expected_interval_ms=expected_interval * 1000)
         data.update(analyzer=args.analyzer, title=analyzer.title, view_config=config)
+        if captures:
+            data["capture_folder"] = str(charge_folder.parent)
         return data
 
     charge_folder = captures[0] / "charge-log" if captures else folder
     data = read_report(charge_folder)
     if captures:
         data["log_status"] = log_status(captures[0])
-    output = args.output.resolve() if args.output is not None else charge_folder / f"{args.analyzer}.html"
+    output = args.output.resolve() if args.output is not None else charge_folder.parent / "ChargeLogAnalysis.html"
     save_report(output, render_report(data))
     if sys.stdout is not None:
         print(output)

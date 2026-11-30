@@ -18,12 +18,15 @@ import time
 assert sys.argv[1:3] == ["parse", "-o"]
 output = Path(sys.argv[3])
 assert output.is_absolute()
-assert output.name == "out" and output.parent.parent == Path.cwd().parent
-assert Path.cwd().name == "hilog"
+assert output.name == "out" and output.parent.parent == Path.cwd()
+hilog = Path("hilog")
+assert hilog.is_dir() and Path("charge-log").is_dir()
+archives = {path.name for path in hilog.glob("hilog.*.gz") if path.is_file()}
 
-fixture = json.loads(Path("responses.json").read_text(encoding="utf-8"))
+fixture = json.loads((hilog / "responses.json").read_text(encoding="utf-8"))
 print("preflight {info} and an unmatched brace {", flush=True)
 for item in fixture["items"]:
+    assert item["name"] in archives or item.get("unrelated")
     if item.get("contents") is not None:
         target = output / Path(item["name"]).with_suffix(".txt").name
         target.write_text(item["contents"], encoding="utf-8")
@@ -34,10 +37,11 @@ for item in fixture["items"]:
     }
     print(json.dumps(result, indent=4), flush=True)
     if item.get("wait_for_progress"):
+        acknowledgement = hilog / "progress-acknowledged"
         deadline = time.monotonic() + 5
-        while not Path("progress-acknowledged").exists() and time.monotonic() < deadline:
+        while not acknowledgement.exists() and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert Path("progress-acknowledged").is_file(), "progress arrived after the command exited"
+        assert acknowledgement.is_file(), "progress arrived after the command exited"
 print("finished", flush=True)
 for diagnostic in fixture.get("diagnostics", []):
     print(diagnostic, file=sys.stderr, flush=True)
@@ -52,6 +56,7 @@ class DecryptionTests(unittest.TestCase):
         self.root = Path(temporary.name).resolve() / "测试 抓取"
         self.hilog = self.root / "hilog"
         self.hilog.mkdir(parents=True)
+        (self.root / "charge-log").mkdir()
         self.out = self.root / "out"
         self.script = Path(temporary.name) / "fake_hilog.py"
         self.script.write_text(FAKE_HILOG, encoding="utf-8")
@@ -72,7 +77,7 @@ class DecryptionTests(unittest.TestCase):
 
         def run_fake_cli(args, **kwargs):
             self.assertEqual(args[0], str(Path(sys.executable).absolute()))
-            self.assertEqual(kwargs["cwd"], self.hilog)
+            self.assertEqual(kwargs["cwd"], self.root)
             self.assertFalse(kwargs.get("shell"))
             return real_popen([args[0], str(self.script), *args[1:]], **kwargs)
 
@@ -99,7 +104,7 @@ class DecryptionTests(unittest.TestCase):
                 (self.hilog / "progress-acknowledged").touch()
 
         published = self.run_decrypt([
-            {"name": "hilog.10.20261118-153700.gz", "contents": "unrelated"},
+            {"name": "hilog.10.20261118-153700.gz", "contents": "unrelated", "unrelated": True},
             {"name": first, "contents": "updated", "wait_for_progress": True},
             {"name": first},
             {"name": second, "contents": "new"},

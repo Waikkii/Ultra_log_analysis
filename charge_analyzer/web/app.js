@@ -438,11 +438,11 @@
         const markersList = byId("markers-list");
         const markers = new Map();
 
-        const folderParts = data.folder.split(/[\\/]+/).filter(Boolean);
-        const folderName = folderParts.at(-1) ?? data.folder;
+        const folderPath = data.capture_folder ?? data.folder;
+        const folderParts = folderPath.split(/[\\/]+/).filter(Boolean);
+        const folderName = folderParts.at(-1) ?? folderPath;
         byId("folder-name").textContent = folderName;
-        if (byId("folder-path")) byId("folder-path").textContent = data.folder;
-        byId("analyzer-name").textContent = data.analyzer;
+        byId("folder-path").textContent = folderPath;
         setupTitle(data.title, `${data.analyzer} · ${folderName}`);
         byId("file-count").textContent = integerFormat.format(data.files.length);
         byId("row-count").textContent = integerFormat.format(rows.length);

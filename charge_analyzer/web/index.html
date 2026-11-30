@@ -11,14 +11,11 @@
     <div class="header-content">
       <div class="identity">
         <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
-        <div class="identity-content">
-          <p id="analyzer-name" class="log-type">charge-log</p>
-          <div class="title-line">
-            <h1 id="app-title">充电日志分析</h1>
-            <button id="title-edit" class="title-edit" type="button" aria-label="编辑标题" aria-haspopup="dialog" aria-controls="title-dialog" title="编辑标题">
-              <span class="title-edit-icon" aria-hidden="true"></span>
-            </button>
-          </div>
+        <div class="title-line">
+          <h1 id="app-title">充电日志分析</h1>
+          <button id="title-edit" class="title-edit" type="button" aria-label="编辑标题" aria-haspopup="dialog" aria-controls="title-dialog" title="编辑标题">
+            <span class="title-edit-icon" aria-hidden="true"></span>
+          </button>
         </div>
       </div>
       <div class="source-folder">
@@ -42,15 +39,23 @@
 
     <section class="log-summary" aria-label="日志概况">
       <div class="summary-item">
-        <span class="summary-label">日志文件</span>
+        <span class="summary-label">charge-log文件</span>
         <strong id="file-count" class="summary-value">—</strong>
       </div>
       <div class="summary-item">
-        <span class="summary-label">数据记录</span>
+        <span class="summary-label">hilog文件</span>
+        <strong id="upper-file-count" class="summary-value">0</strong>
+      </div>
+      <div class="summary-item">
+        <span class="summary-label">hilog_kmsg文件</span>
+        <strong id="kernel-file-count" class="summary-value">0</strong>
+      </div>
+      <div class="summary-item">
+        <span class="summary-label">charge-log记录</span>
         <strong id="row-count" class="summary-value">—</strong>
       </div>
       <div class="summary-item summary-item-range">
-        <span class="summary-label">时间范围</span>
+        <span class="summary-label">charge-log范围</span>
         <strong id="time-range" class="summary-value time-range">—</strong>
       </div>
     </section>
@@ -81,7 +86,7 @@
       <section class="surface chart-panel" aria-labelledby="chart-title">
         <div class="chart-heading">
           <div>
-            <h2 id="chart-title">时间趋势</h2>
+            <h2 id="chart-title">时间线</h2>
             <span id="chart-selection-label" class="chart-selection-label"></span>
           </div>
           <div class="chart-toolbar" role="group" aria-label="调整显示时间范围">
@@ -124,6 +129,10 @@
     <section id="log-preparation" class="surface log-preparation" aria-labelledby="log-preparation-title" hidden>
       <h2 id="log-preparation-title">日志准备</h2>
       <div class="log-preparation-row">
+        <h3>charge-log</h3>
+        <button class="button" type="button" disabled>已准备</button>
+      </div>
+      <div id="upper-log-preparation" class="log-preparation-row" hidden>
         <div>
           <h3>上层日志</h3>
           <p id="upper-log-status" aria-live="polite"></p>
@@ -131,7 +140,7 @@
         </div>
         <button id="decrypt-upper" class="button" type="button" disabled>解密上层日志</button>
       </div>
-      <div class="log-preparation-row">
+      <div id="kernel-log-preparation" class="log-preparation-row" hidden>
         <div>
           <h3>内核日志</h3>
           <p id="kernel-log-status" aria-live="polite"></p>
