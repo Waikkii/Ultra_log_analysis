@@ -9,6 +9,7 @@ from .analyzers import ANALYZERS
 
 _SHELL_PATH = r"Software\Classes\Directory\shell"
 _KEY_PREFIX = "LogAnalyzer."
+_CHARGE_ICON = Path(__file__).resolve().parent / "assets" / "charge-log.ico"
 
 
 def _registry():
@@ -43,6 +44,8 @@ def install_context_menu(entrypoint: Path) -> None:
             with registry.CreateKeyEx(key, "command") as command_key:
                 registry.SetValueEx(command_key, "", 0, registry.REG_SZ, command)
             registry.SetValueEx(key, "", 0, registry.REG_SZ, analyzer.label)
+            if name == "charge-log":
+                registry.SetValueEx(key, "Icon", 0, registry.REG_SZ, str(_CHARGE_ICON))
             registry.SetValueEx(key, "MultiSelectModel", 0, registry.REG_SZ, "Single")
 
 

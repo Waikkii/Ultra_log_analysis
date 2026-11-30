@@ -21,7 +21,14 @@ cd Ultra_log_analysis
 py main.py install-context-menu
 ```
 
-安装后，在资源管理器中右键点击任意文件夹，选择 **解析充电日志**。Windows 11 上从 **显示更多选项** 进入。程序从所选文件夹开始逐级查找同一父目录下的 `charge-log` 和 `hilog`，然后在浏览器中打开充电日志分析页。找到多组日志时，可在同一个页面切换。旧版用户重新执行安装命令即可更新菜单名称和入口。**解析hilog** 和 **解析kmsg** 目前是预留入口。
+安装后，在资源管理器中右键点击任意文件夹，选择带电池闪电图标的 **解析充电日志**。Windows 11 上从 **显示更多选项** 进入。程序从所选文件夹开始逐级查找同一父目录下的 `charge-log` 和 `hilog`，然后在浏览器中打开充电日志分析页。找到多组日志时，可在同一个页面切换。旧版用户重新执行安装命令即可更新菜单名称、图标和入口。**解析hilog** 和 **解析kmsg** 目前是预留入口。
+
+如果已经安装 **解析充电日志**，可以在项目目录运行下面的命令单独更新图标。
+
+```powershell
+$icon = (Resolve-Path -LiteralPath '.\charge_analyzer\assets\charge-log.ico').Path
+Set-ItemProperty -LiteralPath 'HKCU:\Software\Classes\Directory\shell\LogAnalyzer.charge-log' -Name Icon -Value $icon
+```
 
 如果移动了项目目录或更换了 Python 安装位置，从新位置重新执行安装命令。要卸载菜单，在项目目录运行下面的命令。
 
