@@ -31,7 +31,6 @@
         const {request, virtualizeResults} = window.LogSearch;
         const live = Boolean(data.log_session);
         const compare = document.getElementById("log-compare");
-        const sidebar = document.getElementById("log-source-sidebar");
         const content = document.getElementById("log-source-content");
         const groups = new Map();
         let active = null;
@@ -132,17 +131,17 @@
             });
         }
 
-        function keepSidebarItemVisible(item) {
+        function keepListItemVisible(list, item) {
             const {top, bottom} = item.getBoundingClientRect();
-            const sidebarTop = sidebar.getBoundingClientRect().top + sidebar.clientTop;
-            const sidebarBottom = sidebarTop + sidebar.clientHeight;
-            if (top < sidebarTop) sidebar.scrollTop += top - sidebarTop;
-            else if (bottom > sidebarBottom) sidebar.scrollTop += bottom - sidebarBottom;
+            const listTop = list.getBoundingClientRect().top + list.clientTop;
+            const listBottom = listTop + list.clientHeight;
+            if (top < listTop) list.scrollTop += top - listTop;
+            else if (bottom > listBottom) list.scrollTop += Math.min(top - listTop, bottom - listBottom);
         }
 
         function selectFile(group, entry, line = null) {
             group.details.open = true;
-            keepSidebarItemVisible(entry.button);
+            keepListItemVisible(group.list, entry.button);
             if (active?.entry === entry && !active.failed) {
                 if (line !== null) {
                     active.targetLine = line;
@@ -244,7 +243,7 @@
                     group.details.open = true;
                     group.message.textContent = "找不到对应的已准备源文件。";
                     group.message.hidden = false;
-                    keepSidebarItemVisible(group.message);
+                    keepListItemVisible(group.list, group.message);
                 }
             });
         }

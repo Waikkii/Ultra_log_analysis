@@ -61,8 +61,10 @@
 
     function resultRow(row, raw) {
         if (row.name !== undefined) {
-            const heading = element("h3", "log-result-file-heading", row.name);
+            const heading = element("h3", "log-result-file-heading");
+            heading.append(element("span", "log-result-file-name", row.name));
             if (!raw) heading.append(element("span", "log-result-file-count", `（匹配${number.format(row.matches)}次）`));
+            heading.title = row.name;
             return heading;
         }
         const line = element("div", "log-result-line");
@@ -72,13 +74,12 @@
         return line;
     }
 
-    function headerCount(headers, row, slots = 0) {
+    function headerCount(headers, row) {
         let first = 0;
         let after = headers.length;
         while (first < after) {
             const middle = Math.floor((first + after) / 2);
-            const start = headers[middle].start - Math.min(middle, slots);
-            if (start <= row) first = middle + 1;
+            if (headers[middle].start <= row) first = middle + 1;
             else after = middle;
         }
         return first;
@@ -98,22 +99,14 @@
         spacer.style.height = `${physicalHeight}px`;
         spacer.setAttribute("aria-hidden", "true");
         const windowRows = element("div", "log-result-window");
-        const stack = element("div", "log-result-stack");
-        const stackList = element("div", "log-result-stack-list");
-        const stackSpacer = element("div", "log-result-stack-spacer");
-        const stackWindow = element("div", "log-result-stack-window");
-        stackList.setAttribute("role", "region");
-        stackList.setAttribute("aria-label", "已滚过的日志文件");
-        stackSpacer.setAttribute("aria-hidden", "true");
-        stackList.append(stackSpacer, stackWindow);
-        stack.append(stackList);
-        stack.hidden = true;
+        const pinnedHeading = element("div", "log-result-pinned");
+        pinnedHeading.hidden = true;
         const indicator = element("div", "log-result-viewport-status");
         const indicatorText = element("span");
         indicatorText.setAttribute("role", "status");
         indicator.append(indicatorText);
         indicator.hidden = true;
-        results.replaceChildren(...(sourcePreview ? [indicator, spacer, windowRows] : [stack, indicator, spacer, windowRows]));
+        results.replaceChildren(...(sourcePreview ? [indicator, spacer, windowRows] : [pinnedHeading, indicator, spacer, windowRows]));
 
         const cache = new Map();
         const pending = new Map();
@@ -122,11 +115,7 @@
         let frame = 0;
         let settle = 0;
         let viewportHeight = results.clientHeight;
-        let stackSlots = readStackSlots();
-        let pinnedCount = 0;
-        let stackHeight = 0;
-        let firstStackHeader = -1;
-        let afterStackHeader = -1;
+        let pinnedHeader;
         let logicalTop = 0;
         let physicalTop = results.scrollTop;
         let widest = 0;
@@ -146,52 +135,14 @@
             if (!frame) frame = requestAnimationFrame(update);
         }
 
-        function readStackSlots() {
-            const limit = Number.parseInt(getComputedStyle(results).getPropertyValue("--log-result-stack-max-rows"), 10) || 6;
-            return Math.max(1, Math.min(limit, Math.floor(viewportHeight / rowHeight / 3)));
-        }
-
-        function drawStackWindow() {
-            if (!pinnedCount) {
-                stackWindow.replaceChildren();
-                firstStackHeader = afterStackHeader = -1;
-                return;
-            }
-            const first = Math.max(0, Math.floor(stackList.scrollTop / rowHeight) - 1);
-            const after = Math.min(pinnedCount, Math.ceil((stackList.scrollTop + stackList.clientHeight) / rowHeight) + 1);
-            if (first !== firstStackHeader || after !== afterStackHeader) {
-                firstStackHeader = first;
-                afterStackHeader = after;
-                stackWindow.style.top = `${first * rowHeight}px`;
-                stackWindow.replaceChildren(...headers.slice(first, after).map(header => resultRow(header, raw)));
-            }
-            const scrollable = stackList.scrollHeight > stackList.clientHeight;
-            stackList.classList.toggle("is-scrollable", scrollable);
-            stackList.tabIndex = scrollable || stackList.scrollWidth > stackList.clientWidth ? 0 : -1;
-        }
-
-        function updateStack() {
-            // A divider joins when it reaches the bottom of the titles already pinned.
-            const count = logicalTop > 0 ? headerCount(headers, logicalTop / rowHeight, stackSlots) : 0;
-            const height = Math.min(count, stackSlots) * rowHeight;
-            if (count === pinnedCount && height === stackHeight) return;
-            pinnedCount = count;
-            stackHeight = height;
-            stack.hidden = !count;
-            stackList.style.height = `${height}px`;
-            stackSpacer.style.height = `${count * rowHeight}px`;
-            results.style.setProperty("--log-result-stack-height", `${height}px`);
-            // Remove rows from the previous range before calculating the new scroll end.
-            const left = stackList.scrollLeft;
-            stackWindow.replaceChildren();
-            firstStackHeader = afterStackHeader = -1;
-            stackList.scrollTop = count * rowHeight - height;
-            drawStackWindow();
-            if (count && stackList.clientHeight < height) {
-                stackList.scrollTop = stackList.scrollHeight;
-                drawStackWindow();
-            }
-            stackList.scrollLeft = left;
+        function updatePinnedHeader() {
+            const header = logicalTop > 0 ? headers[headerCount(headers, logicalTop / rowHeight) - 1] : undefined;
+            if (header === pinnedHeader) return;
+            pinnedHeader = header;
+            pinnedHeading.hidden = !header;
+            const heading = header ? [resultRow(header, raw)] : [];
+            pinnedHeading.replaceChildren(...heading);
+            results.style.setProperty("--log-result-pinned-height", `${header ? rowHeight : 0}px`);
         }
 
         function scrollTo(top) {
@@ -231,7 +182,6 @@
 
         function handleWheel(event) {
             if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
-            if (stackList.contains(event.target) && stackList.classList.contains("is-scrollable")) return;
             const unit = event.deltaMode === 1 ? rowHeight : event.deltaMode === 2 ? viewportHeight : 1;
             const target = Math.max(0, Math.min(logicalRange(), logicalTop + event.deltaY * unit));
             if (target === logicalTop) return;
@@ -242,7 +192,6 @@
         }
 
         function handleKey(event) {
-            if (stackList.contains(event.target)) return;
             let target;
             const page = Math.max(rowHeight, viewportHeight - rowHeight);
             switch (event.key) {
@@ -294,9 +243,9 @@
 
         function update() {
             frame = 0;
-            updateStack();
-            const lastPinned = headers[pinnedCount - 1]?.start ?? -1;
-            const firstVisible = Math.max(0, Math.min(rowCount - 1, Math.floor((logicalTop + stackHeight) / rowHeight)));
+            updatePinnedHeader();
+            const pinnedHeight = pinnedHeader ? rowHeight : 0;
+            const firstVisible = Math.max(0, Math.min(rowCount - 1, Math.floor((logicalTop + pinnedHeight) / rowHeight)));
             const afterVisible = Math.min(rowCount, Math.ceil((logicalTop + viewportHeight) / rowHeight));
             const first = Math.max(0, firstVisible - rowBuffer);
             const after = Math.min(rowCount, Math.max(firstVisible + 1, afterVisible) + rowBuffer);
@@ -332,7 +281,7 @@
                     else loading = true;
                 }
                 const current = rendered.get(index);
-                const pinned = row?.name !== undefined && index <= lastPinned;
+                const pinned = row?.name !== undefined && index === pinnedHeader?.start;
                 const target = row?.line === targetLine;
                 if (current && current.row === row) {
                     if (pinned !== current.pinned) {
@@ -387,13 +336,10 @@
 
         const observer = new ResizeObserver(() => {
             viewportHeight = results.clientHeight;
-            stackSlots = readStackSlots();
-            if (pinnedCount) drawStackWindow();
             scrollTo(keepTargetInView ? targetTop() : logicalTop);
         });
         observer.observe(results);
         results.addEventListener("scroll", handleScroll, {passive: true});
-        stackList.addEventListener("scroll", drawStackWindow, {passive: true});
         if (headers.length) results.addEventListener("dblclick", handleDoubleClick);
         if (compressed) {
             results.addEventListener("wheel", handleWheel, {passive: false});
@@ -409,8 +355,7 @@
             results.removeEventListener("wheel", handleWheel);
             results.removeEventListener("keydown", handleKey);
             results.removeEventListener("dblclick", handleDoubleClick);
-            stackList.removeEventListener("scroll", drawStackWindow);
-            results.style.removeProperty("--log-result-stack-height");
+            results.style.removeProperty("--log-result-pinned-height");
             cancelAnimationFrame(frame);
             clearTimeout(settle);
             for (const controller of pending.values()) controller.abort();
@@ -424,6 +369,7 @@
         const section = byId("log-search");
         const form = byId("log-search-form");
         const message = byId("log-search-message");
+        const summary = byId("log-search-summary");
         section.hidden = false;
         if (!data.log_session || !data.log_status) {
             byId("log-search-workspace").hidden = true;
@@ -463,6 +409,11 @@
             message.textContent = text;
             message.hidden = !text;
             message.classList.toggle("is-error", error);
+        }
+
+        function showSummary(text) {
+            summary.textContent = text;
+            summary.hidden = !text;
         }
 
         function showRequestError(error) {
@@ -607,11 +558,11 @@
         function displayResult(search) {
             if (search.rows) resultView = virtualizeResults(results, search);
             else resetResult(search.raw ? "所选日志没有可显示的内容。" : "没有找到匹配的日志。");
-            const summary = search.raw
+            showSummary(search.raw
                 ? `共 ${number.format(search.lines)} 行。`
-                : `匹配 ${number.format(search.matches)} 次，涉及 ${number.format(search.lines)} 行。`;
-            const notices = [summary, search.error, search.historyWarning].filter(Boolean);
-            showMessage(notices.join(" "), Boolean(search.error || search.historyWarning));
+                : `匹配 ${number.format(search.matches)} 次，涉及 ${number.format(search.lines)} 行。`);
+            const notices = [search.error, search.historyWarning].filter(Boolean);
+            showMessage(notices.join(" "), notices.length > 0);
             renderControls();
         }
 
@@ -629,6 +580,7 @@
                     highlight: Boolean(pattern) && highlight.checked,
                 });
                 task.id = search.id;
+                showSummary("");
                 resetResult("日志内容将显示在这里。");
                 renderControls();
                 if (pattern) refreshHistory();
