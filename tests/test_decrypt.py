@@ -107,7 +107,7 @@ class DecryptionTests(unittest.TestCase):
             {"name": "hilog.10.20261118-153700.gz", "contents": "unrelated", "unrelated": True},
             {"name": first, "contents": "updated", "wait_for_progress": True},
             {"name": first},
-            {"name": second, "contents": "new"},
+            {"name": second, "contents": "new", "status": 999},
         ], progress)
 
         self.assertEqual(updates, [(0, 2, 0), (1, 2, 0), (2, 2, 0)])
@@ -126,13 +126,13 @@ class DecryptionTests(unittest.TestCase):
 
         with self.assertRaises(OSError) as caught:
             self.run_decrypt([
-                {"name": failed, "contents": "partial", "msg": "decrypt {failed}", "status": 403},
+                {"name": failed, "contents": "partial", "msg": "decrypt {failed}", "status": 999},
                 {"name": success, "contents": "new"},
-                {"name": missing_output},
+                {"name": missing_output, "status": 999},
             ], lambda *values: updates.append(values), exit_code=3)
 
         error = str(caught.exception)
-        self.assertIn(f"{failed}：decrypt {{failed}}（状态 403）", error)
+        self.assertIn(f"{failed}：decrypt {{failed}}（状态 999）", error)
         self.assertIn(f"{missing_output}：命令报告成功，但未生成同名 .txt 文件", error)
         self.assertIn(f"{missing_result}：命令未返回此文件的处理结果", error)
         self.assertIn("hilog 命令退出码为 3", error)

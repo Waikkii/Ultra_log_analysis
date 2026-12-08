@@ -78,7 +78,7 @@ def decrypt_upper(
                     name = PureWindowsPath(filename).name
                     if name not in outputs or name in results:
                         continue
-                    results[name] = status == 200 and message == "success"
+                    results[name] = status in (200, 999) and message == "success"
                     if not results[name]:
                         failures[name] = f"{message or '命令未说明原因'}（状态 {status}）"
                     if progress is not None:
