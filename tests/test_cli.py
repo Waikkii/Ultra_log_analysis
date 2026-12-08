@@ -41,6 +41,9 @@ class ChargeReportTests(unittest.TestCase):
         data = self.report_data(output)
         self.assertEqual(data["capture_folder"], str(capture))
         self.assertEqual(data["folder"], str(source))
+        regenerated = self.analyze(self.root, "--capture", "--no-open")
+        self.assertEqual(regenerated, output)
+        self.assertNotEqual(self.report_data(regenerated)["report_id"], data["report_id"])
 
     def test_direct_log_folder_saves_in_parent(self):
         source = self.make_charge_folder(self.root / "legacy")

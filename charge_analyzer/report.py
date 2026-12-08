@@ -59,6 +59,7 @@ def render_report(data: dict) -> str:
         ("/*__STYLES__*/", (WEB / "styles.css").read_text(encoding="utf-8")),
         ("/*__CHART_JS__*/", (WEB / "chart.js").read_text(encoding="utf-8")),
         ("/*__LOG_SEARCH_JS__*/", (WEB / "log_search.js").read_text(encoding="utf-8")),
+        ("/*__LOG_SOURCES_JS__*/", (WEB / "log_sources.js").read_text(encoding="utf-8")),
         ("/*__LOG_PREPARATION_JS__*/", (WEB / "log_preparation.js").read_text(encoding="utf-8")),
         ("/*__APP_JS__*/", (WEB / "app.js").read_text(encoding="utf-8")),
     )

@@ -153,13 +153,24 @@
     </section>
 
     <div class="log-details">
+      <div id="warnings" class="source-details warning-details" hidden>
+        <details id="warning-disclosure">
+          <summary>解析提示 <span id="warning-count"></span></summary>
+          <ul id="warning-list" class="warning-list"></ul>
+        </details>
+        <button id="warning-dismiss" class="warning-dismiss" type="button" aria-label="关闭解析提示" title="关闭解析提示">×</button>
+      </div>
       <details id="files" class="source-details" hidden>
         <summary>charge-log源文件</summary>
         <ul id="files-list" class="files-list"></ul>
       </details>
-      <details id="warnings" class="source-details warning-details" hidden>
-        <summary>解析提示 <span id="warning-count"></span></summary>
-        <ul id="warning-list" class="warning-list"></ul>
+      <details id="upper-sources" class="source-details prepared-sources" hidden>
+        <summary>上层日志源文件</summary>
+        <ul id="upper-sources-list" class="files-list"></ul>
+      </details>
+      <details id="kernel-sources" class="source-details prepared-sources" hidden>
+        <summary>内核日志源文件</summary>
+        <ul id="kernel-sources-list" class="files-list"></ul>
       </details>
     </div>
 
@@ -255,6 +266,7 @@
   <!--__SOURCE_CHUNKS__-->
   <script>/*__CHART_JS__*/</script>
   <script>/*__LOG_SEARCH_JS__*/</script>
+  <script>/*__LOG_SOURCES_JS__*/</script>
   <script>/*__LOG_PREPARATION_JS__*/</script>
   <script>/*__APP_JS__*/</script>
 </body>

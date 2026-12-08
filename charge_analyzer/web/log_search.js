@@ -72,23 +72,22 @@
         return line;
     }
 
-    function pinnedHeaderCount(headers, logicalTop, rowHeight, slots) {
-        if (logicalTop <= 0) return 0;
+    function headerCount(headers, row, slots = 0) {
         let first = 0;
         let after = headers.length;
         while (first < after) {
             const middle = Math.floor((first + after) / 2);
-            // A divider joins when it reaches the bottom of the titles already pinned.
-            const top = (headers[middle].start - Math.min(middle, slots)) * rowHeight;
-            if (top <= logicalTop) first = middle + 1;
+            const start = headers[middle].start - Math.min(middle, slots);
+            if (start <= row) first = middle + 1;
             else after = middle;
         }
         return first;
     }
 
-    function virtualizeResults(results, search) {
+    function virtualizeResults(results, search, {endpoint = `search-logs/${search.id}`, sourcePreview = false} = {}) {
         const rowHeight = Number.parseFloat(getComputedStyle(results).getPropertyValue("--log-result-row-height"));
-        const headers = search.headers ?? [];
+        const headers = sourcePreview ? [] : search.headers ?? [];
+        const raw = sourcePreview || search.raw;
         const logicalHeight = search.rows * rowHeight;
         const physicalHeight = Math.min(logicalHeight, maxScrollHeight);
         const compressed = logicalHeight > physicalHeight;
@@ -111,7 +110,7 @@
         indicatorText.setAttribute("role", "status");
         indicator.append(indicatorText);
         indicator.hidden = true;
-        results.replaceChildren(stack, indicator, spacer, windowRows);
+        results.replaceChildren(...(sourcePreview ? [indicator, spacer, windowRows] : [stack, indicator, spacer, windowRows]));
 
         const cache = new Map();
         const pending = new Map();
@@ -128,6 +127,9 @@
         let logicalTop = 0;
         let physicalTop = results.scrollTop;
         let widest = 0;
+        let targetLine = null;
+        let keepTargetInView = false;
+        let disposed = false;
 
         function logicalRange() {
             return Math.max(0, logicalHeight - viewportHeight);
@@ -158,7 +160,7 @@
                 firstStackHeader = first;
                 afterStackHeader = after;
                 stackWindow.style.top = `${first * rowHeight}px`;
-                stackWindow.replaceChildren(...headers.slice(first, after).map(header => resultRow(header, search.raw)));
+                stackWindow.replaceChildren(...headers.slice(first, after).map(header => resultRow(header, raw)));
             }
             const scrollable = stackList.scrollHeight > stackList.clientHeight;
             stackList.classList.toggle("is-scrollable", scrollable);
@@ -166,7 +168,8 @@
         }
 
         function updateStack() {
-            const count = pinnedHeaderCount(headers, logicalTop, rowHeight, stackSlots);
+            // A divider joins when it reaches the bottom of the titles already pinned.
+            const count = logicalTop > 0 ? headerCount(headers, logicalTop / rowHeight, stackSlots) : 0;
             const height = Math.min(count, stackSlots) * rowHeight;
             if (count === pinnedCount && height === stackHeight) return;
             pinnedCount = count;
@@ -197,8 +200,25 @@
             queueFrame();
         }
 
+        function targetTop() {
+            return targetLine * rowHeight - Math.max(0, (viewportHeight - rowHeight) / 2);
+        }
+
+        function reveal(sourceLine) {
+            // The preview contains one file, with its heading at row zero.
+            if (disposed || !sourcePreview || !Number.isSafeInteger(sourceLine) || sourceLine < 1 || sourceLine >= search.rows) return false;
+            targetLine = sourceLine;
+            keepTargetInView = true;
+            errors.delete(Math.floor(sourceLine / sliceSize) * sliceSize);
+            clearTimeout(settle);
+            settle = 0;
+            scrollTo(targetTop());
+            return true;
+        }
+
         function handleScroll() {
             if (results.scrollTop === physicalTop) return;
+            keepTargetInView = false;
             physicalTop = results.scrollTop;
             const travel = physicalRange();
             logicalTop = travel ? logicalRange() * Math.max(0, Math.min(1, physicalTop / travel)) : 0;
@@ -214,6 +234,7 @@
             const target = Math.max(0, Math.min(logicalRange(), logicalTop + event.deltaY * unit));
             if (target === logicalTop) return;
             event.preventDefault();
+            keepTargetInView = false;
             results.scrollLeft += event.deltaX * unit;
             scrollTo(target);
         }
@@ -232,7 +253,23 @@
                 default: return;
             }
             event.preventDefault();
+            keepTargetInView = false;
             scrollTo(target);
+        }
+
+        function handleDoubleClick(event) {
+            if (!(event.target instanceof Element)) return;
+            const node = event.target.closest("[data-result-row]");
+            if (!node || !windowRows.contains(node)) return;
+            const index = Number(node.dataset.resultRow);
+            const line = rendered.get(index)?.row?.line;
+            const header = headers[headerCount(headers, index) - 1];
+            if (!header || !Number.isSafeInteger(line)) return;
+            event.preventDefault();
+            node.dispatchEvent(new CustomEvent("log-source-reveal", {
+                bubbles: true,
+                detail: {kind: header.kind, name: header.name, line},
+            }));
         }
 
         async function loadSlice(first) {
@@ -240,7 +277,7 @@
             pending.set(first, controller);
             const count = Math.min(sliceSize, search.rows - first);
             try {
-                const slice = await request(`search-logs/${search.id}/${first}/${count}`, undefined, controller.signal);
+                const slice = await request(`${endpoint}/${first}/${count}`, undefined, controller.signal);
                 if (pending.get(first) !== controller) return;
                 if (slice.start !== first || slice.rows.length !== count) throw new Error("日志行读取结果不完整。");
                 cache.set(first, slice.rows);
@@ -293,16 +330,27 @@
                 }
                 const current = rendered.get(index);
                 const pinned = row?.name !== undefined && index <= lastPinned;
+                const target = index === targetLine && row?.line === targetLine;
                 if (current && current.row === row) {
                     if (pinned !== current.pinned) {
                         current.node.style.visibility = pinned ? "hidden" : "";
                         current.pinned = pinned;
                     }
+                    if (target !== current.target) {
+                        current.node.classList.toggle("log-result-target", target);
+                        current.target = target;
+                    }
                     reference = current.node.nextSibling;
                     continue;
                 }
-                const node = row ? resultRow(row, search.raw) : element("div");
+                const node = row ? resultRow(row, raw) : element("div");
                 if (pinned) node.style.visibility = "hidden";
+                if (target) node.classList.add("log-result-target");
+                if (row?.line !== undefined && headers.length) {
+                    node.dataset.resultRow = String(index);
+                    node.classList.add("is-revealable");
+                    node.title = "双击定位到源文件原文";
+                }
                 if (!row) {
                     node.style.height = `${rowHeight}px`;
                     node.setAttribute("aria-hidden", "true");
@@ -313,7 +361,7 @@
                 } else {
                     windowRows.insertBefore(node, reference);
                 }
-                rendered.set(index, {row, node, pinned});
+                rendered.set(index, {row, node, pinned, target});
                 changed = true;
             }
             if (changed) {
@@ -338,29 +386,35 @@
             viewportHeight = results.clientHeight;
             stackSlots = readStackSlots();
             if (pinnedCount) drawStackWindow();
-            scrollTo(logicalTop);
+            scrollTo(keepTargetInView ? targetTop() : logicalTop);
         });
         observer.observe(results);
         results.addEventListener("scroll", handleScroll, {passive: true});
         stackList.addEventListener("scroll", drawStackWindow, {passive: true});
+        if (headers.length) results.addEventListener("dblclick", handleDoubleClick);
         if (compressed) {
             results.addEventListener("wheel", handleWheel, {passive: false});
             results.addEventListener("keydown", handleKey);
         }
         scrollTo(0);
 
-        return () => {
+        function dispose() {
+            if (disposed) return;
+            disposed = true;
             observer.disconnect();
             results.removeEventListener("scroll", handleScroll);
             results.removeEventListener("wheel", handleWheel);
             results.removeEventListener("keydown", handleKey);
+            results.removeEventListener("dblclick", handleDoubleClick);
             stackList.removeEventListener("scroll", drawStackWindow);
             results.style.removeProperty("--log-result-stack-height");
             cancelAnimationFrame(frame);
             clearTimeout(settle);
             for (const controller of pending.values()) controller.abort();
             pending.clear();
-        };
+        }
+
+        return {dispose, reveal};
     }
 
     function initialize(data) {
@@ -397,7 +451,7 @@
             selection: new Map(),
         }));
         let activeSearch = null;
-        let disposeResult;
+        let resultView;
         let history = [];
         let historyRequest = 0;
         let clearingHistory = false;
@@ -427,7 +481,7 @@
             cancel.disabled = !activeSearch?.id || activeSearch.cancelled;
             historySelect.disabled = !history.length || clearingHistory;
             clearHistory.disabled = !history.length || clearingHistory || Boolean(activeSearch);
-            if (!disposeResult) results.setAttribute("aria-busy", String(busy));
+            if (!resultView) results.setAttribute("aria-busy", String(busy));
         }
 
         function renderGroupSelection(group) {
@@ -540,15 +594,15 @@
         });
 
         function resetResult(text) {
-            disposeResult?.();
-            disposeResult = undefined;
+            resultView?.dispose();
+            resultView = undefined;
             results.replaceChildren(element("p", "log-search-empty", text));
             results.scrollTop = 0;
             results.scrollLeft = 0;
         }
 
         function displayResult(search) {
-            if (search.rows) disposeResult = virtualizeResults(results, search);
+            if (search.rows) resultView = virtualizeResults(results, search);
             else resetResult(search.raw ? "所选日志没有可显示的内容。" : "没有找到匹配的日志。");
             const summary = search.raw
                 ? `共 ${number.format(search.lines)} 行。`
@@ -622,6 +676,8 @@
 
     window.LogSearch = {
         initialize,
+        request,
+        virtualizeResults,
         updateStatus(status) {
             updateSources?.(status);
         },

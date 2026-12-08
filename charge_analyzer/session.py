@@ -18,14 +18,21 @@ from .log_search import prepare_search
 from .logs import log_status, unpack_kernel
 from .report import render_report
 from .search_history import add_history, clear_history, load_history
-from .search_jobs import SearchJobs
+from .search_jobs import SearchJobs, SearchKey
 
 
 IDLE_SECONDS = 300
 LOG_ACTIONS = ("decrypt-upper", "unpack-kernel")
+SOURCE_ACTION = re.compile(r"log-source/(?P<kind>upper|kernel)")
 SEARCH_ITEM = re.compile(
-    r"search-logs/(?P<id>[A-Za-z0-9_-]{16})(?:/(?P<cancel>cancel)|/(?P<start>[0-9]{1,12})/(?P<count>[0-9]{1,3}))?"
+    r"(?:search-logs|log-source/(?P<kind>upper|kernel))/(?P<id>[A-Za-z0-9_-]{16})"
+    r"(?:/(?P<cancel>cancel)|/(?P<start>[0-9]{1,12})/(?P<count>[0-9]{1,3}))?"
 )
+
+
+def _search_key(index: int, route: re.Match) -> SearchKey:
+    kind = route["kind"]
+    return (index, kind) if kind is not None else index
 
 
 @dataclass
@@ -152,7 +159,7 @@ def serve_reports(
                     window = None
                     if search_item["start"] is not None:
                         window = (int(search_item["start"]), int(search_item["count"]))
-                    payload = searches.inspect(index, search_item["id"], window=window)
+                    payload = searches.inspect(_search_key(index, search_item), search_item["id"], window=window)
                     if payload is None:
                         self.respond(404, {"error": "找不到这次查询，请重新查询。"})
                         return
@@ -174,8 +181,9 @@ def serve_reports(
                 return
             index, action = target
             search_item = SEARCH_ITEM.fullmatch(action or "")
+            source = SOURCE_ACTION.fullmatch(action or "")
             cancel_search = search_item is not None and search_item["cancel"] is not None
-            if action not in (*LOG_ACTIONS, "search-logs", "search-history") and not cancel_search:
+            if action not in (*LOG_ACTIONS, "search-logs", "search-history") and source is None and not cancel_search:
                 self.respond(405, {"error": "此地址不支持写入操作。"})
                 return
             if self.headers.get("Origin") != f"http://{address}":
@@ -187,17 +195,36 @@ def serve_reports(
                 self.respond(400, {"error": "日志处理请求的数据格式无效。"})
                 return
 
-            if action == "search-logs":
+            if action == "search-logs" or source is not None:
+                options = values
+                key: SearchKey = index
+                if source is not None:
+                    kind = source["kind"]
+                    name = values.get("name")
+                    if not isinstance(name, str) or set(values) != {"name"}:
+                        self.respond(400, {"error": "请选择一个已准备的日志文件。"})
+                        return
+                    key = _search_key(index, source)
+                    files = {"upper": [], "kernel": []}
+                    files[kind] = [name]
+                    options = {
+                        "files": files,
+                        "pattern": "",
+                        "regex": False,
+                        "match_case": False,
+                        "whole_word": False,
+                        "highlight": False,
+                    }
                 try:
-                    request = prepare_search(captures[index], values)
-                    payload = {"search": searches.start(index, request)}
+                    request = prepare_search(captures[index], options)
+                    payload = {"search": searches.start(key, request)}
                 except ValueError as error:
                     self.respond(400, {"error": str(error)})
                     return
                 except OSError as error:
                     self.respond(500, {"error": str(error)})
                     return
-                if values["pattern"]:
+                if options["pattern"]:
                     try:
                         add_history({key: values[key] for key in ("pattern", "regex", "match_case", "whole_word")})
                     except (OSError, ValueError) as error:
@@ -215,7 +242,7 @@ def serve_reports(
                 return
 
             if cancel_search:
-                payload = searches.inspect(index, search_item["id"], cancel=True)
+                payload = searches.inspect(_search_key(index, search_item), search_item["id"], cancel=True)
                 if payload is None:
                     self.respond(404, {"error": "找不到这次查询。"})
                 else:

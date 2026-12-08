@@ -6,6 +6,7 @@ import sys
 import tempfile
 import webbrowser
 from pathlib import Path
+from uuid import uuid4
 
 from charge_analyzer.analyzers import ANALYZERS
 from charge_analyzer.config import load_config
@@ -84,7 +85,7 @@ def analyze(args: argparse.Namespace) -> int:
         expected_interval = config["expected_interval_seconds"]
         if expected_interval is not None:
             data["gaps"] = find_gaps(data["rows"], expected_interval_ms=expected_interval * 1000)
-        data.update(analyzer=args.analyzer, title=analyzer.title, view_config=config)
+        data.update(analyzer=args.analyzer, title=analyzer.title, view_config=config, report_id=uuid4().hex)
         if captures:
             data["capture_folder"] = str(charge_folder.parent)
         return data

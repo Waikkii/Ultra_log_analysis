@@ -124,6 +124,7 @@ window.LogPreparation = {
                 status = updated;
                 renderFileCounts();
                 window.LogSearch?.updateStatus(status);
+                window.LogSources?.updateStatus(status);
                 statusConnected = true;
             } catch {
                 if (current !== refreshId) return;

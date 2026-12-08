@@ -69,6 +69,34 @@
         render();
     }
 
+    function setupWarnings(warnings, reportId) {
+        if (!warnings.length) return;
+        const panel = byId("warnings");
+        const list = byId("warning-list");
+        const storageKey = `ultra-log-analysis:warning-dismissal:${location.pathname}`;
+        try {
+            if (reportId && localStorage.getItem(storageKey) === reportId) return;
+        } catch {
+            // Dismissal still applies while this report is open.
+        }
+
+        byId("warning-count").textContent = integerFormat.format(warnings.length);
+        list.replaceChildren(...warnings.map(warning => element("li", "", warning)));
+        panel.hidden = false;
+        byId("warning-dismiss").addEventListener("click", () => {
+            panel.hidden = true;
+            byId("warning-disclosure").open = false;
+            list.replaceChildren();
+            try {
+                if (reportId) localStorage.setItem(storageKey, reportId);
+            } catch {
+                // Browser storage is optional for an offline report.
+            }
+            const next = document.querySelector(".log-details > details:not([hidden]) > summary") ?? byId("chart-canvas");
+            next.focus({preventScroll: true});
+        });
+    }
+
     function sourceCellWidth(value) {
         const text = String(value ?? "");
         if (/^[\x20-\x7e]*$/.test(text)) return text.length;
@@ -402,6 +430,7 @@
 
     function initialize(data) {
         window.LogSearch?.initialize(data);
+        window.LogSources?.initialize(data);
         window.LogPreparation?.initialize(data);
         const columns = data.columns.map((column, index) => ({
             ...column,
@@ -462,9 +491,7 @@
         sourceSection.addEventListener("toggle", () => {
             for (const {sync} of entries) sync();
         });
-        byId("warnings").hidden = warnings.length === 0;
-        byId("warning-count").textContent = integerFormat.format(warnings.length);
-        byId("warning-list").replaceChildren(...warnings.map(warning => element("li", "", warning)));
+        setupWarnings(warnings, data.report_id);
 
         function columnOption(column, checked) {
             const label = element("label", "column-option");

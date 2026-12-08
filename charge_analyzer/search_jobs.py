@@ -17,6 +17,7 @@ from .log_search import read_rows
 SEARCH_SECONDS = 120
 _MAX_WORKERS = 4
 _BYTES_PER_WORKER = 16 * 1024 * 1024
+SearchKey = int | tuple[int, str]
 
 
 def _partition(request: dict) -> list[list[dict]]:
@@ -131,11 +132,11 @@ class _Job:
 class SearchJobs:
     def __init__(self, directory: Path):
         self.directory = directory
-        self._jobs: dict[int, _Job] = {}
+        self._jobs: dict[SearchKey, _Job] = {}
         self._lock = Lock()
         self._closed = False
 
-    def start(self, index: int, request: dict) -> dict:
+    def start(self, key: SearchKey, request: dict) -> dict:
         with self._lock:
             if self._closed:
                 raise OSError("本机分析会话已关闭。")
@@ -157,8 +158,8 @@ class SearchJobs:
                 shutil.rmtree(directory, ignore_errors=True)
                 raise
 
-            previous = self._jobs.get(index)
-            self._jobs[index] = job
+            previous = self._jobs.get(key)
+            self._jobs[key] = job
             if previous is not None:
                 previous.stop()
                 shutil.rmtree(previous.directory, ignore_errors=True)
@@ -184,9 +185,11 @@ class SearchJobs:
             except (OSError, ValueError, KeyError):
                 job.result = {"error": "日志查询未能完成，请重新查询。"}
 
-    def inspect(self, index: int, job_id: str, *, window: tuple[int, int] | None = None, cancel: bool = False) -> dict | None:
+    def inspect(
+        self, key: SearchKey, job_id: str, *, window: tuple[int, int] | None = None, cancel: bool = False
+    ) -> dict | None:
         with self._lock:
-            job = self._jobs.get(index)
+            job = self._jobs.get(key)
             if job is None or job.id != job_id:
                 return None
             self._refresh(job)
