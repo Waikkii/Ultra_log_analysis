@@ -109,6 +109,37 @@ class LogSearchTests(unittest.TestCase):
                     self.assertEqual(indexed, reference)
         self.assertEqual([row["line"] for row in indexed[1]["rows"][1:]], [2, 5])
 
+    def test_twelve_structured_alternatives_preserve_matches_and_highlights(self):
+        tags = ("BatteryManager", "ChargeState", "FuelGauge", "KernelDrain", "ThermalRouter", "PowerSupply",
+                "VoltageReader", "CurrentReader", "UsbController", "PowerDaemon", "WiredSwitch", "ChargePolicy")
+        branches = [rf"\b{tag}(?:\s+|:)\d{{2,3}}\s+(?=ready)ready\b" for tag in tags]
+        pattern = rf"(?:{'|'.join(branches)})"
+        expected = [f"电池 😀 {tag.lower()}:42 ready then {tag}:123 ready" for tag in tags]
+        content = "\r\n".join(f"unmatched {tag}:x ready\r{hit}" for tag, hit in zip(tags, expected))
+        (self.hilog / UPPER).write_bytes(content.encode("utf-8"))
+        values = self.values(pattern, upper=[UPPER], regex=True)
+
+        self.assertIsNotNone(_make_prefilter(values))
+        with patch("charge_analyzer.log_search._BLOCK_BYTES", 53):
+            indexed = self.search(values)
+            with patch("charge_analyzer.log_search._make_prefilter", return_value=None):
+                self.assertEqual(indexed, self.search(values))
+        self.assertEqual(indexed[0]["matches"], len(tags) * 2)
+        self.assertEqual([row["text"] for row in indexed[1]["rows"][1:]], expected)
+        self.assertEqual(indexed[1]["rows"][1]["spans"][0][0], len("电池 😀 "))
+
+    def test_required_tokens_use_scoped_flags_and_lossy_utf8_safely(self):
+        source = "状态甲=123\r\nİdleProbe\rſystem is ready\nKelvin\nſtram12\rOTHER\n".encode("utf-8")
+        (self.hilog / KERNEL).write_bytes(source + b"\xffbattery\n")
+        pattern = r"(?-i:状态甲=)\d+|(?i:idleprobe|system is|kelvin|ſtram)\d*|\ufffdbattery"
+        values = self.values(pattern, regex=True, kernel=[KERNEL], match_case=True)
+        self.assertIsNotNone(_make_prefilter(values))
+        with patch("charge_analyzer.log_search._BLOCK_BYTES", 23):
+            indexed = self.search(values)
+            with patch("charge_analyzer.log_search._make_prefilter", return_value=None):
+                self.assertEqual(indexed, self.search(values))
+        self.assertEqual([row["line"] for row in indexed[1]["rows"][1:]], [1, 2, 3, 4, 5, 7])
+
     def test_optional_and_alternative_prefixes_cannot_filter_valid_matches(self):
         (self.hilog / KERNEL).write_text("BatteryService: active\nz\nBatter\n", encoding="utf-8")
         cases = ((r"(?:^BatteryService: .*)?(z)", [2]),

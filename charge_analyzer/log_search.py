@@ -2,7 +2,7 @@
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
-from itertools import islice
+from itertools import chain, islice
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,14 @@ from typing import BinaryIO
 
 from .logs import _hilog_directory, _is_directory, _is_reparse_point, _log_files
 
+try:
+    from re import _parser as _regex_parser
+except ImportError:
+    try:
+        import sre_parse as _regex_parser  # Python 3.10
+    except ImportError:
+        _regex_parser = None
+
 
 MAX_ROWS = 256
 _BLOCK_BYTES = 64 * 1024
@@ -21,11 +29,11 @@ _CHECKPOINT_LINES = 512
 _MAX_SPANS = 128
 _SHORT_LINE_BYTES = 4096
 _CANDIDATE_LIMIT = 64
+_MAX_REQUIRED_TOKENS = 24
 _UTF8_BOM = b"\xef\xbb\xbf"
 _OPTIONS = ("regex", "match_case", "whole_word")
 _KINDS = ("upper", "kernel")
-_FIXED_ALTERNATIVES = re.compile(r"[A-Za-z0-9_ -]+(?:\|[A-Za-z0-9_ -]+)*")
-_FIXED_PREFIX = re.compile(r"\^([A-Za-z0-9_ :\-]+)(?=[.(\[$]|\\[dDsSwWbB]|$)")
+_NON_ASCII_CASE = tuple(letter.encode("utf-8") for letter in "İıſK")
 _CHECKPOINT = Struct("<Q")
 _MATCH = Struct("<QQQ")  # source byte offset, byte length, source line number
 _HIGHLIGHTED_MATCH = Struct("<QQQQI")  # plus span byte offset and count
@@ -199,48 +207,93 @@ def _make_matcher(request: dict, query: re.Pattern) -> Callable[[bytes], tuple[i
     return matches
 
 
-def _make_prefilter(request: dict) -> Callable[[bytes], list[int] | None] | None:
-    """Find required literal occurrences for simple regular expressions."""
-    if not request["regex"]:
+def _token_score(tokens: tuple[tuple[bytes, bool], ...]) -> tuple[int, int]:
+    return min((len(text) for text, _ in tokens), default=0), -len(tokens)
+
+
+def _required_tokens(sequence, flags: int) -> tuple[tuple[bytes, bool], ...]:
+    """Return alternatives of which at least one must occur in any match."""
+    best: tuple[tuple[bytes, bool], ...] = ()
+    folded = bool(flags & re.IGNORECASE)
+    literal = bytearray()
+    for operator, argument in chain(sequence, ((None, None),)):
+        if operator is _regex_parser.LITERAL:
+            # UTF-8 replacement can produce U+FFFD without its encoded bytes.
+            if argument < 128 and argument not in (10, 13):
+                literal.append(argument)
+                continue
+            if not folded and argument >= 128 and argument != 0xFFFD and not 0xD800 <= argument <= 0xDFFF:
+                literal.extend(chr(argument).encode("utf-8"))
+                continue
+        if len(literal) >= 2:
+            token = bytes(literal.lower() if folded else literal)
+            candidate = ((token, folded),)
+            if _token_score(candidate) > _token_score(best):
+                best = candidate
+        literal.clear()
+
+        candidate = ()
+        if operator is _regex_parser.SUBPATTERN:
+            _, enabled, disabled, body = argument
+            candidate = _required_tokens(body, (flags | enabled) & ~disabled)
+        elif operator is _regex_parser.BRANCH:
+            alternatives = [_required_tokens(branch, flags) for branch in argument[1]]
+            if all(alternatives):
+                tokens = tuple(dict.fromkeys(chain.from_iterable(alternatives)))
+                if len(tokens) <= _MAX_REQUIRED_TOKENS:
+                    candidate = tokens
+        elif operator is not None and operator in (
+            _regex_parser.MIN_REPEAT, _regex_parser.MAX_REPEAT, getattr(_regex_parser, "POSSESSIVE_REPEAT", None)
+        ):
+            minimum, _, body = argument
+            if minimum:
+                candidate = _required_tokens(body, flags)
+        elif operator is not None and operator is getattr(_regex_parser, "ATOMIC_GROUP", None):
+            candidate = _required_tokens(argument, flags)
+        if _token_score(candidate) > _token_score(best):
+            best = candidate
+    return best
+
+
+def _make_prefilter(request: dict, query: re.Pattern | None = None) -> Callable[[bytes], list[int] | None] | None:
+    """Filter blocks by required literal substrings; re still matches each candidate line."""
+    if not request["regex"] or _regex_parser is None:
         return None
-    pattern = request["pattern"]
-    expression = pattern.removeprefix(r"\b").removesuffix(r"\b")
-    if expression.startswith("(?:") and expression.endswith(")"):
-        expression = expression[3:-1]
-    if _FIXED_ALTERNATIVES.fullmatch(expression):
-        tokens = expression.split("|")
-    elif "|" not in pattern and "(?" not in pattern and (prefix := _FIXED_PREFIX.match(pattern)):
-        # The first token cannot be optional or bypassed by an alternative.
-        tokens = [prefix[1]]
-    else:
+    query = query or _compile_query(request)
+    if query is None:
+        return None
+    try:
+        parsed = _regex_parser.parse(query.pattern, query.flags)
+        tokens = _required_tokens(parsed, query.flags)
+    except (AttributeError, OverflowError, RecursionError, TypeError, ValueError, re.error):
+        return None
+    if not tokens:
         return None
 
-    if len(tokens) > 8 or min(map(len, tokens)) < 2:
-        return None
-    match_case = request["match_case"]
-    needles = tuple(dict.fromkeys((token if match_case else token.lower()).encode("ascii") for token in tokens))
-    # Python IGNORECASE recognizes four non-ASCII spellings for i, s and k.
-    # On non-ASCII data, use an unchanged part of each alternative as its anchor.
-    unicode_needles = needles if match_case else tuple(max(re.split(br"[isk]", token), key=len) for token in needles)
+    exact = tuple(token for token, folded in tokens if not folded)
+    folded = tuple(token for token, folded in tokens if folded)
+    # Unicode re.IGNORECASE allows these four characters in ASCII i/s/k matches.
+    # When they occur in a block, use an ASCII fragment that cannot fold to them.
+    unicode_folded = tuple(dict.fromkeys(max(re.split(br"[isk]", token), key=len) for token in folded))
 
     def candidates(block: bytes) -> list[int] | None:
-        required = needles
-        if not match_case:
-            if not block.isascii():
-                if any(not token for token in unicode_needles):
-                    return None
-                required = unicode_needles
-            block = block.lower()
-        positions = []
-        for token in required:
-            position = block.find(token)
-            if position >= 0 and block.count(token, position) > _CANDIDATE_LIMIT - len(positions):
+        insensitive = folded
+        if unicode_folded != folded and not block.isascii() and any(char in block for char in _NON_ASCII_CASE):
+            if b"" in unicode_folded:
                 return None
-            while position >= 0:
-                positions.append(position)
-                if len(positions) > _CANDIDATE_LIMIT:
+            insensitive = unicode_folded
+        positions = []
+        data_tokens = ((block, exact), (block.lower(), insensitive)) if insensitive else ((block, exact),)
+        for data, required in data_tokens:
+            for token in required:
+                position = data.find(token)
+                if position >= 0 and data.count(token, position) > _CANDIDATE_LIMIT - len(positions):
                     return None
-                position = block.find(token, position + 1)
+                while position >= 0:
+                    positions.append(position)
+                    if len(positions) > _CANDIDATE_LIMIT:
+                        return None
+                    position = data.find(token, position + 1)
         positions.sort()
         return positions
 
@@ -331,7 +384,7 @@ def _write_index(search_dir: Path, request: dict, query: re.Pattern | None) -> t
     raw = query is None
     highlight = request["highlight"] and not raw
     match = _make_matcher(request, query) if query is not None else None
-    prefilter = _make_prefilter(request) if match is not None else None
+    prefilter = _make_prefilter(request, query) if match is not None else None
     sources = []
     errors = []
     rows = lines = matches = 0
