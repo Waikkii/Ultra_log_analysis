@@ -570,9 +570,11 @@
             if (activeSearch || clearingHistory) return;
             const files = selectedFiles();
             if (!files.upper.length && !files.kernel.length) return;
+            const previousSummary = summary.textContent;
             const task = {id: null, cancelled: false};
             activeSearch = task;
-            showMessage(pattern ? "正在搜索日志…" : "正在读取日志…");
+            showMessage("");
+            showSummary(pattern ? "正在搜索日志…" : "正在读取日志…");
             renderControls();
             try {
                 let {search, history_warning: historyWarning} = await request("search-logs", {
@@ -580,7 +582,6 @@
                     highlight: Boolean(pattern) && highlight.checked,
                 });
                 task.id = search.id;
-                showSummary("");
                 resetResult("日志内容将显示在这里。");
                 renderControls();
                 if (pattern) refreshHistory();
@@ -595,7 +596,10 @@
                 if (search.error && !search.rows) throw new Error(search.error);
                 displayResult({...search, raw: !pattern, historyWarning});
             } catch (error) {
-                if (!task.cancelled) showRequestError(error);
+                if (!task.cancelled) {
+                    showSummary(task.id ? "" : previousSummary);
+                    showRequestError(error);
+                }
             } finally {
                 if (!task.cancelled) {
                     activeSearch = null;
@@ -615,6 +619,7 @@
             } catch (error) {
                 showRequestError(error);
             } finally {
+                showSummary("");
                 activeSearch = null;
                 renderControls();
             }
