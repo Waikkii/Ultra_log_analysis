@@ -1386,6 +1386,7 @@ h2 {
 
 .log-search-results {
   --log-result-row-height: 28px;
+  --log-result-stack-max-rows: 6;
   position: relative;
   height: clamp(420px, 66vh, 850px);
   overflow: auto;
@@ -1413,10 +1414,51 @@ h2 {
   pointer-events: none;
 }
 
+.log-result-stack {
+  position: sticky;
+  z-index: 2;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  height: 0;
+}
+
+.log-result-stack-list {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  max-height: calc(var(--log-result-stack-max-rows) * var(--log-result-row-height));
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #9cb9a6 transparent;
+  box-shadow: 0 3px 5px #173c2920;
+}
+
+.log-result-stack-list:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.log-result-stack-list.is-scrollable {
+  overscroll-behavior-y: contain;
+}
+
+.log-result-stack-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+.log-result-stack-window {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  width: max-content;
+  min-width: 100%;
+}
+
 .log-result-viewport-status {
   position: sticky;
   z-index: 1;
-  inset-block-start: 0;
+  inset-block-start: var(--log-result-stack-height, 0px);
   inset-inline-start: 0;
   width: 0;
   height: 0;
@@ -1509,6 +1551,10 @@ h2 {
   .log-search-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
+  }
+
+  .log-search-results {
+    --log-result-stack-max-rows: 4;
   }
 }
 

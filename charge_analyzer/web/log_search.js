@@ -72,8 +72,23 @@
         return line;
     }
 
+    function pinnedHeaderCount(headers, logicalTop, rowHeight, slots) {
+        if (logicalTop <= 0) return 0;
+        let first = 0;
+        let after = headers.length;
+        while (first < after) {
+            const middle = Math.floor((first + after) / 2);
+            // A divider joins when it reaches the bottom of the titles already pinned.
+            const top = (headers[middle].start - Math.min(middle, slots)) * rowHeight;
+            if (top <= logicalTop) first = middle + 1;
+            else after = middle;
+        }
+        return first;
+    }
+
     function virtualizeResults(results, search) {
         const rowHeight = Number.parseFloat(getComputedStyle(results).getPropertyValue("--log-result-row-height"));
+        const headers = search.headers ?? [];
         const logicalHeight = search.rows * rowHeight;
         const physicalHeight = Math.min(logicalHeight, maxScrollHeight);
         const compressed = logicalHeight > physicalHeight;
@@ -81,12 +96,22 @@
         spacer.style.height = `${physicalHeight}px`;
         spacer.setAttribute("aria-hidden", "true");
         const windowRows = element("div", "log-result-window");
+        const stack = element("div", "log-result-stack");
+        const stackList = element("div", "log-result-stack-list");
+        const stackSpacer = element("div", "log-result-stack-spacer");
+        const stackWindow = element("div", "log-result-stack-window");
+        stackList.setAttribute("role", "region");
+        stackList.setAttribute("aria-label", "已滚过的日志文件");
+        stackSpacer.setAttribute("aria-hidden", "true");
+        stackList.append(stackSpacer, stackWindow);
+        stack.append(stackList);
+        stack.hidden = true;
         const indicator = element("div", "log-result-viewport-status");
         const indicatorText = element("span");
         indicatorText.setAttribute("role", "status");
         indicator.append(indicatorText);
         indicator.hidden = true;
-        results.replaceChildren(indicator, spacer, windowRows);
+        results.replaceChildren(stack, indicator, spacer, windowRows);
 
         const cache = new Map();
         const pending = new Map();
@@ -95,6 +120,11 @@
         let frame = 0;
         let settle = 0;
         let viewportHeight = results.clientHeight;
+        let stackSlots = readStackSlots();
+        let pinnedCount = 0;
+        let stackHeight = 0;
+        let firstStackHeader = -1;
+        let afterStackHeader = -1;
         let logicalTop = 0;
         let physicalTop = results.scrollTop;
         let widest = 0;
@@ -109,6 +139,53 @@
 
         function queueFrame() {
             if (!frame) frame = requestAnimationFrame(update);
+        }
+
+        function readStackSlots() {
+            const limit = Number.parseInt(getComputedStyle(results).getPropertyValue("--log-result-stack-max-rows"), 10) || 6;
+            return Math.max(1, Math.min(limit, Math.floor(viewportHeight / rowHeight / 3)));
+        }
+
+        function drawStackWindow() {
+            if (!pinnedCount) {
+                stackWindow.replaceChildren();
+                firstStackHeader = afterStackHeader = -1;
+                return;
+            }
+            const first = Math.max(0, Math.floor(stackList.scrollTop / rowHeight) - 1);
+            const after = Math.min(pinnedCount, Math.ceil((stackList.scrollTop + stackList.clientHeight) / rowHeight) + 1);
+            if (first !== firstStackHeader || after !== afterStackHeader) {
+                firstStackHeader = first;
+                afterStackHeader = after;
+                stackWindow.style.top = `${first * rowHeight}px`;
+                stackWindow.replaceChildren(...headers.slice(first, after).map(header => resultRow(header, search.raw)));
+            }
+            const scrollable = stackList.scrollHeight > stackList.clientHeight;
+            stackList.classList.toggle("is-scrollable", scrollable);
+            stackList.tabIndex = scrollable || stackList.scrollWidth > stackList.clientWidth ? 0 : -1;
+        }
+
+        function updateStack() {
+            const count = pinnedHeaderCount(headers, logicalTop, rowHeight, stackSlots);
+            const height = Math.min(count, stackSlots) * rowHeight;
+            if (count === pinnedCount && height === stackHeight) return;
+            pinnedCount = count;
+            stackHeight = height;
+            stack.hidden = !count;
+            stackList.style.height = `${height}px`;
+            stackSpacer.style.height = `${count * rowHeight}px`;
+            results.style.setProperty("--log-result-stack-height", `${height}px`);
+            // Remove rows from the previous range before calculating the new scroll end.
+            const left = stackList.scrollLeft;
+            stackWindow.replaceChildren();
+            firstStackHeader = afterStackHeader = -1;
+            stackList.scrollTop = count * rowHeight - height;
+            drawStackWindow();
+            if (count && stackList.clientHeight < height) {
+                stackList.scrollTop = stackList.scrollHeight;
+                drawStackWindow();
+            }
+            stackList.scrollLeft = left;
         }
 
         function scrollTo(top) {
@@ -132,6 +209,7 @@
 
         function handleWheel(event) {
             if (event.ctrlKey || event.shiftKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+            if (stackList.contains(event.target) && stackList.classList.contains("is-scrollable")) return;
             const unit = event.deltaMode === 1 ? rowHeight : event.deltaMode === 2 ? viewportHeight : 1;
             const target = Math.max(0, Math.min(logicalRange(), logicalTop + event.deltaY * unit));
             if (target === logicalTop) return;
@@ -141,6 +219,7 @@
         }
 
         function handleKey(event) {
+            if (stackList.contains(event.target)) return;
             let target;
             const page = Math.max(rowHeight, viewportHeight - rowHeight);
             switch (event.key) {
@@ -175,7 +254,9 @@
 
         function update() {
             frame = 0;
-            const firstVisible = Math.max(0, Math.min(search.rows - 1, Math.floor(logicalTop / rowHeight)));
+            updateStack();
+            const lastPinned = headers[pinnedCount - 1]?.start ?? -1;
+            const firstVisible = Math.max(0, Math.min(search.rows - 1, Math.floor((logicalTop + stackHeight) / rowHeight)));
             const afterVisible = Math.min(search.rows, Math.ceil((logicalTop + viewportHeight) / rowHeight));
             const first = Math.max(0, firstVisible - rowBuffer);
             const after = Math.min(search.rows, Math.max(firstVisible + 1, afterVisible) + rowBuffer);
@@ -211,11 +292,17 @@
                     else loading = true;
                 }
                 const current = rendered.get(index);
+                const pinned = row?.name !== undefined && index <= lastPinned;
                 if (current && current.row === row) {
+                    if (pinned !== current.pinned) {
+                        current.node.style.visibility = pinned ? "hidden" : "";
+                        current.pinned = pinned;
+                    }
                     reference = current.node.nextSibling;
                     continue;
                 }
                 const node = row ? resultRow(row, search.raw) : element("div");
+                if (pinned) node.style.visibility = "hidden";
                 if (!row) {
                     node.style.height = `${rowHeight}px`;
                     node.setAttribute("aria-hidden", "true");
@@ -226,7 +313,7 @@
                 } else {
                     windowRows.insertBefore(node, reference);
                 }
-                rendered.set(index, {row, node});
+                rendered.set(index, {row, node, pinned});
                 changed = true;
             }
             if (changed) {
@@ -249,10 +336,13 @@
 
         const observer = new ResizeObserver(() => {
             viewportHeight = results.clientHeight;
+            stackSlots = readStackSlots();
+            if (pinnedCount) drawStackWindow();
             scrollTo(logicalTop);
         });
         observer.observe(results);
         results.addEventListener("scroll", handleScroll, {passive: true});
+        stackList.addEventListener("scroll", drawStackWindow, {passive: true});
         if (compressed) {
             results.addEventListener("wheel", handleWheel, {passive: false});
             results.addEventListener("keydown", handleKey);
@@ -264,6 +354,8 @@
             results.removeEventListener("scroll", handleScroll);
             results.removeEventListener("wheel", handleWheel);
             results.removeEventListener("keydown", handleKey);
+            stackList.removeEventListener("scroll", drawStackWindow);
+            results.style.removeProperty("--log-result-stack-height");
             cancelAnimationFrame(frame);
             clearTimeout(settle);
             for (const controller of pending.values()) controller.abort();

@@ -20,9 +20,12 @@ _BLOCK_BYTES = 64 * 1024
 _CHECKPOINT_LINES = 512
 _MAX_SPANS = 128
 _SHORT_LINE_BYTES = 4096
+_CANDIDATE_LIMIT = 64
 _UTF8_BOM = b"\xef\xbb\xbf"
 _OPTIONS = ("regex", "match_case", "whole_word")
 _KINDS = ("upper", "kernel")
+_FIXED_ALTERNATIVES = re.compile(r"[A-Za-z0-9_ -]+(?:\|[A-Za-z0-9_ -]+)*")
+_FIXED_PREFIX = re.compile(r"\^([A-Za-z0-9_ :\-]+)(?=[.(\[$]|\\[dDsSwWbB]|$)")
 _CHECKPOINT = Struct("<Q")
 _MATCH = Struct("<QQQ")  # source byte offset, byte length, source line number
 _HIGHLIGHTED_MATCH = Struct("<QQQQI")  # plus span byte offset and count
@@ -99,8 +102,8 @@ def prepare_search(capture: Path, values: dict) -> dict:
     return {**request, "files": selected}
 
 
-def _byte_lines(stream: BinaryIO) -> Iterator[bytes]:
-    """Yield physical lines with original endings, including CR and CRLF across blocks."""
+def _byte_blocks(stream: BinaryIO) -> Iterator[bytes]:
+    """Read in blocks without splitting physical source lines or CRLF endings."""
     pending = []
     while block := stream.read(_BLOCK_BYTES):
         if pending and pending[-1].endswith(b"\r"):
@@ -111,18 +114,26 @@ def _byte_lines(stream: BinaryIO) -> Iterator[bytes]:
             pending.clear()
         if not block:
             continue
-
-        lines = block.splitlines(keepends=True)
-        tail = lines.pop() if not lines[-1].endswith(b"\n") else None
-        if lines and pending:
-            pending.append(lines[0])
-            lines[0] = b"".join(pending)
+        # A final CR might be the first byte of a CRLF in the next read.
+        end = 1 + max(block.rfind(b"\n"), block.rfind(b"\r", 0, len(block) - 1))
+        if not end:
+            pending.append(block)
+            continue
+        complete = block[:end]
+        if pending:
+            pending.append(complete)
+            complete = b"".join(pending)
             pending.clear()
-        yield from lines
-        if tail is not None:
-            pending.append(tail)
+        yield complete
+        if end < len(block):
+            pending.append(block[end:])
     if pending:
         yield b"".join(pending)
+
+
+def _byte_lines(stream: BinaryIO) -> Iterator[bytes]:
+    for block in _byte_blocks(stream):
+        yield from block.splitlines(keepends=True)
 
 
 def _line_content(record: bytes, line: int) -> bytes:
@@ -188,6 +199,80 @@ def _make_matcher(request: dict, query: re.Pattern) -> Callable[[bytes], tuple[i
     return matches
 
 
+def _make_prefilter(request: dict) -> Callable[[bytes], list[int] | None] | None:
+    """Find required literal occurrences for simple regular expressions."""
+    if not request["regex"]:
+        return None
+    pattern = request["pattern"]
+    expression = pattern.removeprefix(r"\b").removesuffix(r"\b")
+    if expression.startswith("(?:") and expression.endswith(")"):
+        expression = expression[3:-1]
+    if _FIXED_ALTERNATIVES.fullmatch(expression):
+        tokens = expression.split("|")
+    elif "|" not in pattern and "(?" not in pattern and (prefix := _FIXED_PREFIX.match(pattern)):
+        # The first token cannot be optional or bypassed by an alternative.
+        tokens = [prefix[1]]
+    else:
+        return None
+
+    if len(tokens) > 8 or min(map(len, tokens)) < 2:
+        return None
+    match_case = request["match_case"]
+    needles = tuple(dict.fromkeys((token if match_case else token.lower()).encode("ascii") for token in tokens))
+    # Python IGNORECASE recognizes four non-ASCII spellings for i, s and k.
+    # On non-ASCII data, use an unchanged part of each alternative as its anchor.
+    unicode_needles = needles if match_case else tuple(max(re.split(br"[isk]", token), key=len) for token in needles)
+
+    def candidates(block: bytes) -> list[int] | None:
+        required = needles
+        if not match_case:
+            if not block.isascii():
+                if any(not token for token in unicode_needles):
+                    return None
+                required = unicode_needles
+            block = block.lower()
+        positions = []
+        for token in required:
+            position = block.find(token)
+            if position >= 0 and block.count(token, position) > _CANDIDATE_LIMIT - len(positions):
+                return None
+            while position >= 0:
+                positions.append(position)
+                if len(positions) > _CANDIDATE_LIMIT:
+                    return None
+                position = block.find(token, position + 1)
+        positions.sort()
+        return positions
+
+    return candidates
+
+
+def _line_breaks(block: bytes, start: int, end: int, has_cr: bool) -> int:
+    count = block.count(b"\n", start, end)
+    if has_cr:
+        count += block.count(b"\r", start, end) - block.count(b"\r\n", start, end)
+    return count
+
+
+def _candidate_records(block: bytes, positions: list[int], has_cr: bool) -> Iterator[tuple[int, int, bytes]]:
+    line = previous_end = 0
+    for position in positions:
+        if position < previous_end:
+            continue
+        start = block.rfind(b"\n", previous_end, position) + 1
+        end = block.find(b"\n", position) + 1
+        if has_cr:
+            start = max(start, block.rfind(b"\r", previous_end, position) + 1)
+            cr = block.find(b"\r", position)
+            if cr >= 0 and (not end or cr < end):
+                end = cr + (2 if block[cr:cr + 2] == b"\r\n" else 1)
+        start = max(previous_end, start)
+        end = end or len(block)
+        line += _line_breaks(block, previous_end, start, has_cr) + 1
+        yield line, start, block[start:end]
+        previous_end = end
+
+
 def _index_raw(stream: BinaryIO, index: BinaryIO) -> int:
     offset = 0
     lines = 0
@@ -201,25 +286,44 @@ def _index_raw(stream: BinaryIO, index: BinaryIO) -> int:
 
 
 def _index_matches(stream: BinaryIO, index: BinaryIO, highlights: BinaryIO | None,
-                   match: Callable[[bytes], tuple[int, list[tuple[int, int]]]]) -> tuple[int, int]:
-    offset = lines = matches = span_offset = 0
-    for line, record in enumerate(_byte_lines(stream), start=1):
-        if line == 1 and record == _UTF8_BOM:
-            break
-        size = len(record)
-        count, spans = match(_line_content(record, line))
-        if count:
-            if highlights is not None:
-                index.write(_HIGHLIGHTED_MATCH.pack(offset, size, line, span_offset, len(spans)))
-                if spans:
-                    encoded = b"".join(_SPAN.pack(start, end) for start, end in spans)
-                    highlights.write(encoded)
-                    span_offset += len(encoded)
-            else:
-                index.write(_MATCH.pack(offset, size, line))
-            lines += 1
-            matches += count
-        offset += size
+                   match: Callable[[bytes], tuple[int, list[tuple[int, int]]]],
+                   prefilter: Callable[[bytes], list[int] | None] | None) -> tuple[int, int]:
+    lines = matches = span_offset = 0
+
+    def write_match(size: int, line: int, offset: int, count: int, spans: list[tuple[int, int]]) -> None:
+        nonlocal lines, matches, span_offset
+        if highlights is not None:
+            index.write(_HIGHLIGHTED_MATCH.pack(offset, size, line, span_offset, len(spans)))
+            if spans:
+                encoded = b"".join(_SPAN.pack(start, end) for start, end in spans)
+                highlights.write(encoded)
+                span_offset += len(encoded)
+        else:
+            index.write(_MATCH.pack(offset, size, line))
+        lines += 1
+        matches += count
+
+    offset = line = 0
+    for block in _byte_blocks(stream):
+        positions = prefilter(block) if prefilter is not None else None
+        if positions is None:
+            for record in block.splitlines(keepends=True):
+                line += 1
+                size = len(record)
+                if line != 1 or record != _UTF8_BOM:
+                    count, spans = match(_line_content(record, line))
+                    if count:
+                        write_match(size, line, offset, count, spans)
+                offset += size
+        else:
+            has_cr = b"\r" in block
+            for relative_line, start, record in _candidate_records(block, positions, has_cr):
+                source_line = line + relative_line
+                count, spans = match(_line_content(record, source_line))
+                if count:
+                    write_match(len(record), source_line, offset + start, count, spans)
+            line += _line_breaks(block, 0, len(block), has_cr) + (not block.endswith((b"\r", b"\n")))
+            offset += len(block)
     return lines, matches
 
 
@@ -227,6 +331,7 @@ def _write_index(search_dir: Path, request: dict, query: re.Pattern | None) -> t
     raw = query is None
     highlight = request["highlight"] and not raw
     match = _make_matcher(request, query) if query is not None else None
+    prefilter = _make_prefilter(request) if match is not None else None
     sources = []
     errors = []
     rows = lines = matches = 0
@@ -244,7 +349,7 @@ def _write_index(search_dir: Path, request: dict, query: re.Pattern | None) -> t
                     file_lines, file_matches = _index_raw(stream, index), 0
                 else:
                     spans = opened.enter_context(highlight_path.open("wb")) if highlight else None
-                    file_lines, file_matches = _index_matches(stream, index, spans, match)
+                    file_lines, file_matches = _index_matches(stream, index, spans, match, prefilter)
                 _check_source(stream, fingerprint)
         except OSError as error:
             errors.append(f"{source['name']}：{error.strerror or error}")

@@ -1,3 +1,4 @@
+from io import BytesIO
 import json
 from pathlib import Path
 import subprocess
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from charge_analyzer.log_search import MAX_ROWS, prepare_search, read_rows, run_search
+from charge_analyzer.log_search import MAX_ROWS, _byte_blocks, _make_prefilter, prepare_search, read_rows, run_search
 
 
 UPPER = "hilog.0.20261118-153700.txt"
@@ -87,6 +88,37 @@ class LogSearchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "正则表达式无效"):
             prepare_search(self.root, {**options, "pattern": "("})
 
+    def test_required_tokens_match_full_regex_across_blocks_and_unicode(self):
+        content = ("\ufeffBatteryService: other\r\n"
+                   "BatteryService: 😀 thermal throttle\n"
+                   "unrelated ſystem and Kelvin only\r"
+                   "İdle ıdle idle _system kelvinated\r\n"
+                   "BatteryService: already thermal throttle").encode("utf-8")
+        (self.hilog / KERNEL).write_bytes(content)
+        cases = (
+            self.values(r"\b(?:thermal throttle|idle|system|kelvin)\b", regex=True, kernel=[KERNEL]),
+            self.values(r"^BatteryService: .*thermal throttle", regex=True, kernel=[KERNEL]),
+        )
+        with patch("charge_analyzer.log_search._BLOCK_BYTES", 17):
+            for values in cases:
+                with self.subTest(pattern=values["pattern"]):
+                    self.assertIsNotNone(_make_prefilter(values))
+                    indexed = self.search(values)
+                    with patch("charge_analyzer.log_search._make_prefilter", return_value=None):
+                        reference = self.search(values)
+                    self.assertEqual(indexed, reference)
+        self.assertEqual([row["line"] for row in indexed[1]["rows"][1:]], [2, 5])
+
+    def test_optional_and_alternative_prefixes_cannot_filter_valid_matches(self):
+        (self.hilog / KERNEL).write_text("BatteryService: active\nz\nBatter\n", encoding="utf-8")
+        cases = ((r"(?:^BatteryService: .*)?(z)", [2]),
+                 (r"^BatteryService: .*|^z", [1, 2]),
+                 (r"^Battery(?#comment)*$", [3]))
+        for pattern, lines in cases:
+            with self.subTest(pattern=pattern):
+                _, response = self.search(self.values(pattern, regex=True, kernel=[KERNEL]))
+                self.assertEqual([row["line"] for row in response["rows"][1:]], lines)
+
     def test_windows_keep_file_boundaries_and_global_file_counts(self):
         (self.hilog / UPPER).write_text("key key\n" * MAX_ROWS, encoding="utf-8")
         (self.hilog / KERNEL).write_text("no\nkey\nkey\n", encoding="utf-8")
@@ -137,6 +169,15 @@ class LogSearchTests(unittest.TestCase):
         self.assertEqual(tail["rows"], [{"line": line, "text": rows[line - 1], "spans": []}
                                         for line in range(1537, len(rows) + 1)])
         self.assertLess((self.search_dir / "0.idx").stat().st_size, 64)
+
+    def test_cr_at_each_read_boundary_does_not_buffer_the_entire_source(self):
+        record = b"word\r"
+        stream = BytesIO(record * 100)
+        with patch("charge_analyzer.log_search._BLOCK_BYTES", len(record)):
+            blocks = _byte_blocks(stream)
+            self.assertEqual(next(blocks), record)
+            self.assertEqual(stream.tell(), 2 * len(record))
+            self.assertEqual(list(blocks), [record] * 99)
 
     def test_bom_only_source_has_no_rows_or_empty_regex_match(self):
         (self.hilog / UPPER).write_bytes(b"\xef\xbb\xbf")

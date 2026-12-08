@@ -77,8 +77,15 @@ class SearchJobs:
                 job.result = {"error": "查询超过 2 分钟。请缩小文件范围或调整表达式后重试。"}
         else:
             try:
-                job.result = json.loads((job.directory / "result.json").read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+                result = json.loads((job.directory / "result.json").read_text(encoding="utf-8"))
+                if result["rows"]:
+                    index = json.loads((job.directory / "index.json").read_text(encoding="utf-8"))
+                    result["headers"] = [
+                        {key: source[key] for key in ("start", "name", "kind", "matches")}
+                        for source in index["files"]
+                    ]
+                job.result = result
+            except (OSError, ValueError, KeyError):
                 job.result = {"error": f"日志查询未能完成（退出码 {code}）。"}
 
     def inspect(self, index: int, job_id: str, *, window: tuple[int, int] | None = None, cancel: bool = False) -> dict | None:
@@ -102,6 +109,7 @@ class SearchJobs:
                     "matches": 0,
                     "lines": 0,
                     "rows": 0,
+                    "headers": [],
                     "error": None,
                     **(job.result or {}),
                 }
