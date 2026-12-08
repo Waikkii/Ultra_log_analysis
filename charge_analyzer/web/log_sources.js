@@ -5,18 +5,43 @@
 
     function element(tag, className, text) {
         const node = document.createElement(tag);
-        node.className = className;
+        if (className) node.className = className;
         if (text !== undefined) node.textContent = text;
         return node;
     }
 
-    function initialize(data) {
-        const groups = new Map();
+    function sourceRange(source) {
+        const range = element("span", "source-file-range");
+        if (!Number.isFinite(source?.start) || !Number.isFinite(source?.end)) {
+            range.textContent = "无有效时间";
+            return range;
+        }
+        function time(timestamp) {
+            const iso = new Date(timestamp).toISOString();
+            const label = iso.replace("T", " ").slice(0, timestamp % 1000 ? 23 : 19);
+            const node = element("time", "", label);
+            node.dateTime = iso;
+            return node;
+        }
+        range.append(time(source.start), " – ", time(source.end));
+        return range;
+    }
+
+    function initialize(data, mountChargeSource) {
         const {request, virtualizeResults} = window.LogSearch;
         const live = Boolean(data.log_session);
+        const compare = document.getElementById("log-compare");
+        const sidebar = document.getElementById("log-source-sidebar");
+        const content = document.getElementById("log-source-content");
+        const groups = new Map();
+        let active = null;
 
-        function isActive(group, preview) {
-            return group.active === preview && group.details.open && preview.entry.details.open;
+        compare.classList.toggle("is-live", live);
+
+        function showMessage(container, text) {
+            const message = element("p", "prepared-source-empty", text);
+            message.setAttribute("role", "status");
+            container.replaceChildren(message);
         }
 
         function stopIndex(preview) {
@@ -27,71 +52,98 @@
             }
         }
 
-        function closePreview(group) {
-            const preview = group.active;
+        function closePreview() {
+            const preview = active;
             if (!preview) return;
-            group.active = null;
-            preview.abort.abort();
+            active = null;
+            preview.entry.button.removeAttribute("aria-current");
+            preview.abort?.abort();
             stopIndex(preview);
             preview.viewer?.dispose();
-            preview.entry.region.replaceChildren();
-            preview.entry.note.hidden = true;
+            preview.dispose?.();
+            content.replaceChildren();
         }
 
-        function showPreviewMessage(entry, text) {
-            const message = element("p", "prepared-source-empty", text);
-            message.setAttribute("role", "status");
-            entry.region.replaceChildren(message);
-        }
-
-        function failPreview(group, preview, error) {
-            if (!isActive(group, preview)) return;
+        function showPreviewError(preview, error) {
+            if (active !== preview) return;
             preview.failed = true;
-            showPreviewMessage(preview.entry, error.message);
+            showMessage(preview.region ?? content, error.message);
         }
 
         function showLine(preview) {
-            const {entry, viewer} = preview;
             const line = preview.targetLine;
-            if (line === null || !viewer) return;
+            if (line === null || !preview.viewer) return;
             preview.targetLine = null;
-            const located = viewer.reveal(line);
-            entry.note.hidden = located;
-            if (!located) entry.note.textContent = `无法定位第 ${line} 行。源文件可能已变化。`;
-            entry.region.scrollIntoView({block: "center", inline: "nearest"});
-            entry.region.focus({preventScroll: true});
+            const found = preview.viewer.reveal(line);
+            preview.note.hidden = found;
+            if (!found) preview.note.textContent = `无法定位第 ${line} 行。源文件可能已变化。`;
+            preview.region.focus({preventScroll: true});
         }
 
-        async function monitor(group, preview, search) {
+        async function monitor(preview, search) {
             try {
-                while (isActive(group, preview) && !search.done) {
+                while (active === preview && !search.done) {
                     await new Promise(resolve => setTimeout(resolve, 150));
-                    if (!isActive(group, preview)) return;
+                    if (active !== preview) return;
                     ({search} = await request(preview.endpoint, undefined, preview.abort.signal));
                 }
-                if (!isActive(group, preview)) return;
+                if (active !== preview) return;
                 if (search.error) throw new Error(search.error);
                 if (!search.rows) {
-                    showPreviewMessage(preview.entry, "文件为空。");
+                    showMessage(preview.region, "文件为空。");
                     return;
                 }
-                const region = preview.entry.region;
-                region.scrollTop = 0;
-                region.scrollLeft = 0;
-                preview.viewer = virtualizeResults(region, search, {
+                preview.viewer = virtualizeResults(preview.region, search, {
                     endpoint: preview.endpoint,
                     sourcePreview: true,
                 });
                 showLine(preview);
             } catch (error) {
-                failPreview(group, preview, error);
+                showPreviewError(preview, error);
             }
         }
 
-        function openPreview(group, entry, line = null) {
-            if (!live || !group.details.open || !entry.details.open || !entry.details.isConnected) return;
-            const active = group.active;
-            if (active?.entry === entry && (!active.failed || line === null)) {
+        function openPreparedFile(group, preview) {
+            const {name} = preview.entry;
+            const region = element("div", "log-search-results prepared-source-preview");
+            region.tabIndex = 0;
+            region.setAttribute("role", "region");
+            region.setAttribute("aria-label", `${name} 原始内容`);
+            const note = element("p", "prepared-source-note");
+            note.hidden = true;
+            note.setAttribute("role", "status");
+            preview.region = region;
+            preview.note = note;
+            preview.abort = new AbortController();
+            content.replaceChildren(note, region);
+            showMessage(region, "正在读取源文件…");
+
+            // Serialize starts for each kind so an old request cannot replace the new index.
+            group.starts = group.starts.then(async () => {
+                if (active !== preview) return;
+                try {
+                    const {search} = await request(group.endpoint, {name});
+                    preview.endpoint = `${group.endpoint}/${encodeURIComponent(search.id)}`;
+                    if (active === preview) void monitor(preview, search);
+                    else stopIndex(preview);
+                } catch (error) {
+                    showPreviewError(preview, error);
+                }
+            });
+        }
+
+        function keepSidebarItemVisible(item) {
+            const {top, bottom} = item.getBoundingClientRect();
+            const sidebarTop = sidebar.getBoundingClientRect().top + sidebar.clientTop;
+            const sidebarBottom = sidebarTop + sidebar.clientHeight;
+            if (top < sidebarTop) sidebar.scrollTop += top - sidebarTop;
+            else if (bottom > sidebarBottom) sidebar.scrollTop += bottom - sidebarBottom;
+        }
+
+        function selectFile(group, entry, line = null) {
+            group.details.open = true;
+            keepSidebarItemVisible(entry.button);
+            if (active?.entry === entry && !active.failed) {
                 if (line !== null) {
                     active.targetLine = line;
                     showLine(active);
@@ -99,61 +151,45 @@
                 return;
             }
 
-            closePreview(group);
-            for (const other of group.entries.values()) {
-                if (other !== entry && other.details.open) other.details.open = false;
-            }
-            const preview = {entry, targetLine: line, endpoint: null, viewer: null, failed: false,
-                abort: new AbortController()};
-            group.active = preview;
-            showPreviewMessage(entry, "正在读取源文件…");
-            // Finish each start request before starting the next file of this kind.
-            group.starts = group.starts.then(async () => {
-                if (!isActive(group, preview)) return;
+            closePreview();
+            const preview = {entry, targetLine: line, failed: false};
+            active = preview;
+            entry.button.setAttribute("aria-current", "true");
+            if (group.kind === "charge") {
                 try {
-                    const {search} = await request(group.endpoint, {name: entry.name});
-                    preview.endpoint = `${group.endpoint}/${encodeURIComponent(search.id)}`;
-                    if (isActive(group, preview)) void monitor(group, preview, search);
-                    else stopIndex(preview);
+                    preview.dispose = mountChargeSource(entry.name, content);
                 } catch (error) {
-                    failPreview(group, preview, error);
+                    showPreviewError(preview, error);
                 }
-            });
+            } else {
+                openPreparedFile(group, preview);
+            }
         }
 
         function fileEntry(group, name) {
-            const item = document.createElement("li");
-            const details = element("details", "source-file");
-            details.setAttribute("name", `prepared-source-${group.kind}`);
-            const summary = element("summary", "source-file-name", name);
-            const note = element("p", "prepared-source-note");
-            note.setAttribute("role", "status");
-            note.hidden = true;
-            const region = element("div", "log-search-results prepared-source-preview");
-            region.tabIndex = 0;
-            region.setAttribute("role", "region");
-            region.setAttribute("aria-label", `${name} 源文件预览`);
-            details.append(summary, note, region);
-            item.append(details);
-            const entry = {item, name, details, region, note};
-            details.addEventListener("toggle", () => {
-                if (details.open) openPreview(group, entry);
-                else if (group.active?.entry === entry) closePreview(group);
-            });
+            const item = element("li");
+            const button = element("button", "source-navigation-file");
+            button.type = "button";
+            button.append(element("span", "source-filename", name));
+            if (group.kind === "charge") button.append(sourceRange(data.source_tables?.[name]));
+            item.append(button);
+            const entry = {item, button, name};
+            button.addEventListener("click", () => selectFile(group, entry));
             return entry;
         }
 
-        function refreshGroup(group, status) {
-            group.details.hidden = !status;
-            const ready = live ? (status?.[group.kind] ?? []).filter(file => file.ready).map(file => file.name) : [];
-            const names = new Set(ready);
+        function refreshGroup(group, filenames, hidden, hint) {
+            group.details.hidden = hidden;
+            const names = new Set(filenames);
             for (const [name, entry] of group.entries) {
                 if (names.has(name)) continue;
-                if (group.active?.entry === entry) closePreview(group);
+                if (active?.entry === entry) {
+                    closePreview();
+                    showMessage(content, "选择源文件查看原文。");
+                }
                 group.entries.delete(name);
                 entry.item.remove();
             }
-
             let next = group.message.nextElementSibling;
             for (const name of names) {
                 if (!group.entries.has(name)) group.entries.set(name, fileEntry(group, name));
@@ -162,54 +198,56 @@
                 next = item.nextElementSibling;
             }
             group.message.hidden = names.size > 0;
-            group.message.textContent = live ? group.empty : "请从本地分析页打开源文件。";
+            group.message.textContent = hint;
         }
 
-        for (const [kind, empty] of [
-            ["upper", "暂无已解密的上层日志。"],
-            ["kernel", "暂无已解压的内核日志。"],
+        for (const [kind, id, empty] of [
+            ["charge", "files", "暂无充电日志。"],
+            ["upper", "upper-sources", "暂无已解密的上层日志。"],
+            ["kernel", "kernel-sources", "暂无已解压的内核日志。"],
         ]) {
-            const details = document.getElementById(`${kind}-sources`);
-            const list = document.getElementById(`${kind}-sources-list`);
+            const details = document.getElementById(id);
+            const list = document.getElementById(`${id}-list`);
             const message = element("li", "prepared-source-empty");
             message.setAttribute("role", "status");
             list.append(message);
-            const group = {kind, details, list, message, empty, endpoint: `log-source/${kind}`,
-                entries: new Map(), active: null, starts: Promise.resolve()};
-            groups.set(kind, group);
-            details.addEventListener("toggle", () => {
-                if (!details.open) {
-                    closePreview(group);
-                    return;
-                }
-                const opened = [...group.entries.values()].find(entry => entry.details.open);
-                if (opened) openPreview(group, opened);
-            });
+            groups.set(kind, {kind, details, list, message, empty, endpoint: `log-source/${kind}`,
+                entries: new Map(), starts: Promise.resolve()});
         }
+
+        const charge = groups.get("charge");
+        const chargeFiles = data.files ?? [];
+        refreshGroup(charge, chargeFiles, !chargeFiles.length, charge.empty);
+
+        refreshSources = status => {
+            for (const kind of ["upper", "kernel"]) {
+                const group = groups.get(kind);
+                const ready = live ? (status?.[kind] ?? []).filter(file => file.ready).map(file => file.name) : [];
+                refreshGroup(group, ready, !status, live ? group.empty : "请从本地分析页打开源文件。");
+            }
+        };
+        refreshSources(data.log_status);
 
         if (live) {
             document.addEventListener("log-source-reveal", event => {
                 const {kind, name, line} = event.detail ?? {};
                 const group = groups.get(kind);
-                if (!group || !Number.isSafeInteger(line) || line < 1) return;
-                group.details.open = true;
+                if (!group || kind === "charge" || !Number.isSafeInteger(line) || line < 1) return;
+                const {top, bottom} = compare.getBoundingClientRect();
+                if (top < 0 || bottom > document.documentElement.clientHeight) {
+                    compare.scrollIntoView({block: "start", inline: "nearest"});
+                }
+
                 const entry = group.entries.get(name);
-                if (!entry) {
+                if (entry) selectFile(group, entry, line);
+                else {
+                    group.details.open = true;
                     group.message.textContent = "找不到对应的已准备源文件。";
                     group.message.hidden = false;
-                    group.message.scrollIntoView({block: "center"});
-                    return;
+                    keepSidebarItemVisible(group.message);
                 }
-                entry.details.open = true;
-                openPreview(group, entry, line);
-                if (!group.active?.viewer) entry.region.scrollIntoView({block: "center", inline: "nearest"});
             });
         }
-
-        refreshSources = status => {
-            for (const group of groups.values()) refreshGroup(group, status);
-        };
-        refreshSources(data.log_status);
     }
 
     window.LogSources = {

@@ -92,7 +92,7 @@
             } catch {
                 // Browser storage is optional for an offline report.
             }
-            const next = document.querySelector(".log-details > details:not([hidden]) > summary") ?? byId("chart-canvas");
+            const next = document.querySelector("#log-source-sidebar details:not([hidden]) > summary") ?? byId("chart-canvas");
             next.focus({preventScroll: true});
         });
     }
@@ -183,19 +183,14 @@
         });
     }
 
-    function virtualizeSourceRows(content, status, table, body, source, position, isOpen) {
+    function virtualizeSourceRows(content, status, table, body, source, position) {
         const chunked = Boolean(source.chunk_ids);
         const rowCount = source.row_count ?? source.rows.length;
         const chunks = new Map();
         const style = getComputedStyle(content);
         const height = Number.parseFloat(style.getPropertyValue("--source-row-height"));
-        const maxHeight = Number.parseFloat(style.getPropertyValue("--source-preview-max-height"));
         const preferredOverscan = chunked ? 24 : 20;
-        const viewportCapacity = Math.ceil(maxHeight / height) + 1;
         const rowsWithinBudget = Math.floor(6000 / source.headers.length);
-        const overscanWithinBudget = Math.floor((rowsWithinBudget - viewportCapacity) / 2);
-        const overscan = Math.min(preferredOverscan, Math.max(0, overscanWithinBudget));
-        const cachePadding = 2 * preferredOverscan - overscan;
         table.classList.add("is-virtual");
         table.setAttribute("aria-rowcount", String(rowCount + 1));
         table.tHead.rows[0].setAttribute("aria-rowindex", "1");
@@ -209,6 +204,12 @@
         let after = -1;
         let frame = 0;
         let timer = 0;
+
+        function overscanFor(viewportHeight) {
+            const capacity = Math.ceil(viewportHeight / height) + 1;
+            const remaining = Math.floor((rowsWithinBudget - capacity) / 2);
+            return Math.min(preferredOverscan, Math.max(0, remaining));
+        }
 
         function setSpacer(row, rowCount) {
             row.hidden = rowCount === 0;
@@ -252,7 +253,7 @@
         function render() {
             frame = 0;
             timer = 0;
-            if (!isOpen()) return;
+            if (!content.isConnected || !viewportHeight) return;
             const {start, end} = visibleRows();
             const nextFirst = Math.max(0, start - overscan);
             const nextAfter = Math.min(rowCount, end + overscan);
@@ -262,7 +263,7 @@
             }
             let values;
             try {
-                values = sourceWindow(source, chunks, nextFirst, nextAfter, cachePadding);
+                values = sourceWindow(source, chunks, nextFirst, nextAfter, 2 * preferredOverscan - overscan);
             } catch {
                 setStatus("无法读取当前行");
                 return;
@@ -300,6 +301,7 @@
         content.scrollLeft = position.left;
         let lastTop = content.scrollTop;
         let viewportHeight = content.clientHeight;
+        let overscan = overscanFor(viewportHeight);
 
         function queueFrame() {
             if (!frame) frame = requestAnimationFrame(render);
@@ -321,14 +323,15 @@
         }
 
         function scroll() {
-            if (!isOpen() || lastTop === content.scrollTop) return;
+            if (lastTop === content.scrollTop) return;
             lastTop = content.scrollTop;
             updateViewport();
         }
 
         const observer = new ResizeObserver(() => {
-            if (!isOpen() || viewportHeight === content.clientHeight) return;
+            if (viewportHeight === content.clientHeight) return;
             viewportHeight = content.clientHeight;
+            overscan = overscanFor(viewportHeight);
             updateViewport();
         });
         observer.observe(content);
@@ -346,23 +349,8 @@
         };
     }
 
-    function sourceFileEntry(name, tables, section) {
+    function mountChargeSource(name, container, tables, position) {
         const source = tables?.[name];
-        const item = element("li");
-        const details = element("details", "source-file");
-        const summary = element("summary", "source-file-name");
-        summary.append(element("span", "source-filename", name));
-        const range = element("span", "source-file-range");
-        if (Number.isFinite(source?.start) && Number.isFinite(source?.end)) {
-            const start = element("time", "", labelTime(source.start, source.start % 1000 !== 0));
-            const end = element("time", "", labelTime(source.end, source.end % 1000 !== 0));
-            start.dateTime = new Date(source.start).toISOString();
-            end.dateTime = new Date(source.end).toISOString();
-            range.append(start, " – ", end);
-        } else {
-            range.textContent = "无有效时间";
-        }
-        summary.append(range);
         const content = element("div", "source-file-content");
         content.tabIndex = 0;
         content.setAttribute("role", "region");
@@ -372,65 +360,60 @@
         status.hidden = true;
         const preview = element("div", "source-preview");
         preview.append(content, status);
-        details.append(summary, preview);
-        item.append(details);
+        container.replaceChildren(preview);
 
-        const position = {top: 0, left: 0};
-        const isOpen = () => details.open && section.open;
-        let dispose;
-        content.addEventListener("scroll", () => {
-            if (isOpen() && content.firstElementChild && content.clientHeight > 0) {
+        function rememberPosition() {
+            if (content.clientHeight > 0) {
                 position.top = content.scrollTop;
                 position.left = content.scrollLeft;
             }
-        }, {passive: true});
+        }
 
-        function populate() {
-            const rowCount = source?.row_count ?? source?.rows?.length ?? 0;
-            if (!rowCount && !source?.headers.length) {
-                content.append(element("p", "list-empty", source ? "文件为空" : "源文件内容不可用"));
+        let disposeRows;
+        const rowCount = source?.row_count ?? source?.rows?.length ?? 0;
+        if (!rowCount && !source?.headers.length) {
+            content.append(element("p", "list-empty", source ? "文件为空" : "源文件内容不可用"));
+        } else {
+            const table = element("table", "source-table");
+            table.setAttribute("aria-label", name);
+            const heading = table.createTHead().insertRow();
+            for (const title of source.headers) {
+                const cell = element("th", "", title);
+                cell.scope = "col";
+                heading.append(cell);
+            }
+            const body = table.createTBody();
+            content.append(table);
+            if (source.chunk_ids || rowCount > 100) {
+                disposeRows = virtualizeSourceRows(content, status, table, body, source, position);
             } else {
-                const table = element("table", "source-table");
-                table.setAttribute("aria-label", name);
-                const heading = table.createTHead().insertRow();
-                for (const name of source.headers) {
-                    const cell = element("th", "", name);
-                    cell.scope = "col";
-                    heading.append(cell);
+                for (const values of source.rows) {
+                    const {row, cells} = makeSourceRow(source.headers.length);
+                    fillSourceRow(cells, values);
+                    body.append(row);
                 }
-                const body = table.createTBody();
-                content.append(table);
-                if (source.chunk_ids || rowCount > 100) {
-                    dispose = virtualizeSourceRows(content, status, table, body, source, position, isOpen);
-                } else {
-                    for (const values of source.rows) {
-                        const {row, cells} = makeSourceRow(source.headers.length);
-                        fillSourceRow(cells, values);
-                        body.append(row);
-                    }
-                    content.scrollTop = position.top;
-                    content.scrollLeft = position.left;
-                }
+                content.scrollTop = position.top;
+                content.scrollLeft = position.left;
             }
         }
+        content.addEventListener("scroll", rememberPosition, {passive: true});
 
-        function sync() {
-            if (isOpen()) {
-                if (!content.firstChild) populate();
-            } else if (content.firstChild) {
-                dispose?.();
-                dispose = undefined;
-                content.replaceChildren();
-            }
-        }
-
-        details.addEventListener("toggle", sync);
-        return {item, sync};
+        return () => {
+            rememberPosition();
+            content.removeEventListener("scroll", rememberPosition);
+            disposeRows?.();
+            preview.remove();
+        };
     }
 
     function initialize(data) {
         window.LogSearch?.initialize(data);
-        window.LogSources?.initialize(data);
+        const chargeSourcePositions = new Map();
+        window.LogSources?.initialize(data, (name, container) => {
+            const position = chargeSourcePositions.get(name) ?? {top: 0, left: 0};
+            chargeSourcePositions.set(name, position);
+            return mountChargeSource(name, container, data.source_tables, position);
+        });
         window.LogPreparation?.initialize(data);
         const columns = data.columns.map((column, index) => ({
             ...column,
@@ -484,13 +467,6 @@
                 ? `${start} – ${end.slice(11)}`
                 : `${start} – ${end}`;
         }
-        const sourceSection = byId("files");
-        sourceSection.hidden = data.files.length === 0;
-        const entries = data.files.map(name => sourceFileEntry(name, data.source_tables, sourceSection));
-        byId("files-list").replaceChildren(...entries.map(entry => entry.item));
-        sourceSection.addEventListener("toggle", () => {
-            for (const {sync} of entries) sync();
-        });
         setupWarnings(warnings, data.report_id);
 
         function columnOption(column, checked) {

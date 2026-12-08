@@ -1037,9 +1037,43 @@ h2 {
 }
 
 .log-details {
-  display: grid;
-  gap: 8px;
   margin-top: 12px;
+}
+
+.log-compare {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  scroll-margin-block-start: 12px;
+}
+
+.log-compare.is-live {
+  grid-template-rows: minmax(0, 5fr) minmax(0, 6fr);
+  height: calc(100dvh - 40px);
+}
+
+.log-source-layout {
+  display: grid;
+  grid-template-columns: clamp(174px, 20vw, 248px) minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.log-source-sidebar {
+  min-width: 0;
+  min-height: 0;
+  max-height: min(420px, 50vh);
+  padding: 4px 6px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: #f8fafc;
+  border-inline-end: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: #aebed1 transparent;
+}
+
+.log-compare.is-live .log-source-sidebar {
+  max-height: none;
 }
 
 .source-details {
@@ -1061,6 +1095,81 @@ h2 {
 
 .source-details summary::marker {
   color: var(--muted);
+}
+
+.log-source-sidebar .source-details {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.log-source-sidebar .source-details:not([hidden]) ~ .source-details {
+  border-top: 1px solid var(--border);
+}
+
+.log-source-sidebar summary {
+  padding: 8px 6px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.log-source-sidebar .files-list {
+  gap: 2px;
+  margin: 0 0 6px;
+}
+
+.source-navigation-file {
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  padding: 5px 7px;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  font: 12px/1.4 ui-monospace, Consolas, monospace;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.source-navigation-file:hover,
+.source-navigation-file[aria-current="true"] {
+  color: var(--blue);
+  background: var(--blue-light);
+  border-color: #c8d9f9;
+}
+
+.source-navigation-file[aria-current="true"] {
+  font-weight: 650;
+}
+
+.source-navigation-file:focus-visible {
+  outline-offset: -2px;
+}
+
+.log-source-content,
+.log-source-content > .source-preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.log-source-content {
+  overflow: hidden;
+}
+
+.log-source-content :is(.source-file-content, .prepared-source-preview) {
+  border: 0;
+  border-radius: 0;
+}
+
+.log-compare.is-live .log-source-content :is(.source-preview, .source-file-content, .prepared-source-preview) {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  height: auto;
 }
 
 .warning-details {
@@ -1121,31 +1230,13 @@ h2 {
   min-width: 0;
 }
 
-.source-file {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: #f8fafc;
-  font-family: ui-monospace, Consolas, monospace;
-}
-
-.source-file .source-file-name {
-  padding: 8px 10px;
-  overflow-wrap: anywhere;
-}
-
 .source-file-range {
-  margin-inline-start: 14px;
+  display: block;
+  margin-top: 3px;
   color: var(--muted);
+  font-size: 10px;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
-}
-
-.source-file-range time {
-  white-space: nowrap;
-}
-
-.source-file-name:hover {
-  color: var(--blue);
 }
 
 .source-preview {
@@ -1253,7 +1344,48 @@ h2 {
   display: grid;
   grid-template-columns: minmax(0, 7fr) minmax(0, 3fr);
   gap: 16px;
-  margin-top: 16px;
+}
+
+.log-compare.is-live :is(.log-search-layout, .log-search-panel, .log-search-workspace) {
+  min-height: 0;
+}
+
+.log-compare.is-live :is(.log-search-panel, .log-search-workspace) {
+  display: flex;
+  flex-direction: column;
+}
+
+.log-compare.is-live .log-search-panel {
+  overflow: hidden;
+}
+
+.log-compare.is-live .log-search-workspace {
+  flex: 1 1 0;
+}
+
+.log-compare.is-live .log-search-heading {
+  flex: none;
+  padding: 8px 12px;
+}
+
+.log-compare.is-live .log-search-message {
+  flex: none;
+  max-height: 56px;
+  overflow: auto;
+}
+
+.log-compare.is-live .log-search-controls {
+  flex: 0 1 auto;
+  max-height: 62%;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+
+.log-compare.is-live #log-search-results {
+  --log-result-stack-max-rows: 3;
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
 }
 
 .log-search-heading {
@@ -1626,13 +1758,64 @@ h2 {
 }
 
 @media (max-width: 760px) {
+  .log-compare.is-live {
+    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .log-source-layout {
+    grid-template-columns: clamp(104px, 31vw, 164px) minmax(0, 1fr);
+  }
+
   .log-search-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
 
+  .log-compare.is-live .log-search-layout {
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+
+  .log-compare.is-live .log-analysis-panel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .log-compare.is-live .log-analysis-panel .log-search-heading {
+    padding: 5px 8px;
+    border-bottom: 0;
+  }
+
+  .log-compare.is-live .log-analysis-panel h2 {
+    font-size: 12px;
+  }
+
+  .log-compare.is-live .log-analysis-empty {
+    padding: 3px 8px;
+    font-size: 11px;
+  }
+
+  .log-compare.is-live #log-search-results {
+    --log-result-stack-max-rows: 2;
+  }
+
   .log-search-results {
     --log-result-stack-max-rows: 4;
+  }
+}
+
+@media (max-height: 660px) {
+  .log-compare.is-live {
+    grid-template-rows: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .log-compare.is-live .log-search-controls {
+    max-height: 51%;
+  }
+
+  .log-compare.is-live #log-search-results {
+    --log-result-stack-max-rows: 2;
   }
 }
 
@@ -1643,6 +1826,27 @@ h2 {
 
   .log-search-field {
     flex-basis: 100%;
+  }
+
+  .log-compare.is-live .log-search-controls {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .log-compare.is-live .log-search-sources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .log-compare.is-live .log-search-source :is(summary, .log-search-select-all) {
+    padding-inline: 5px;
+  }
+
+  .log-compare.is-live .log-search-field {
+    flex-basis: 115px;
+  }
+
+  .log-compare.is-live .log-search-flags {
+    column-gap: 8px;
   }
 }
 
@@ -1748,11 +1952,6 @@ h2 {
   .chart-frame {
     height: 385px;
     min-height: 320px;
-  }
-
-  .source-file-range {
-    display: block;
-    margin: 4px 0 0;
   }
 }
 

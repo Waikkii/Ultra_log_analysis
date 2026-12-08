@@ -88,7 +88,10 @@
         const rowHeight = Number.parseFloat(getComputedStyle(results).getPropertyValue("--log-result-row-height"));
         const headers = sourcePreview ? [] : search.headers ?? [];
         const raw = sourcePreview || search.raw;
-        const logicalHeight = search.rows * rowHeight;
+        // The file picker already shows the source name. Skip the API's heading row in that preview.
+        const rowOffset = sourcePreview ? 1 : 0;
+        const rowCount = search.rows - rowOffset;
+        const logicalHeight = rowCount * rowHeight;
         const physicalHeight = Math.min(logicalHeight, maxScrollHeight);
         const compressed = logicalHeight > physicalHeight;
         const spacer = element("div", "log-result-spacer");
@@ -201,15 +204,14 @@
         }
 
         function targetTop() {
-            return targetLine * rowHeight - Math.max(0, (viewportHeight - rowHeight) / 2);
+            return (targetLine - 1) * rowHeight - Math.max(0, (viewportHeight - rowHeight) / 2);
         }
 
         function reveal(sourceLine) {
-            // The preview contains one file, with its heading at row zero.
-            if (disposed || !sourcePreview || !Number.isSafeInteger(sourceLine) || sourceLine < 1 || sourceLine >= search.rows) return false;
+            if (disposed || !sourcePreview || !Number.isSafeInteger(sourceLine) || sourceLine < 1 || sourceLine > rowCount) return false;
             targetLine = sourceLine;
             keepTargetInView = true;
-            errors.delete(Math.floor(sourceLine / sliceSize) * sliceSize);
+            errors.delete(Math.floor((sourceLine - 1) / sliceSize) * sliceSize);
             clearTimeout(settle);
             settle = 0;
             scrollTo(targetTop());
@@ -275,11 +277,12 @@
         async function loadSlice(first) {
             const controller = new AbortController();
             pending.set(first, controller);
-            const count = Math.min(sliceSize, search.rows - first);
+            const count = Math.min(sliceSize, rowCount - first);
+            const start = first + rowOffset;
             try {
-                const slice = await request(`${endpoint}/${first}/${count}`, undefined, controller.signal);
+                const slice = await request(`${endpoint}/${start}/${count}`, undefined, controller.signal);
                 if (pending.get(first) !== controller) return;
-                if (slice.start !== first || slice.rows.length !== count) throw new Error("日志行读取结果不完整。");
+                if (slice.start !== start || slice.rows.length !== count) throw new Error("日志行读取结果不完整。");
                 cache.set(first, slice.rows);
             } catch (error) {
                 if (pending.get(first) !== controller) return;
@@ -293,16 +296,16 @@
             frame = 0;
             updateStack();
             const lastPinned = headers[pinnedCount - 1]?.start ?? -1;
-            const firstVisible = Math.max(0, Math.min(search.rows - 1, Math.floor((logicalTop + stackHeight) / rowHeight)));
-            const afterVisible = Math.min(search.rows, Math.ceil((logicalTop + viewportHeight) / rowHeight));
+            const firstVisible = Math.max(0, Math.min(rowCount - 1, Math.floor((logicalTop + stackHeight) / rowHeight)));
+            const afterVisible = Math.min(rowCount, Math.ceil((logicalTop + viewportHeight) / rowHeight));
             const first = Math.max(0, firstVisible - rowBuffer);
-            const after = Math.min(search.rows, Math.max(firstVisible + 1, afterVisible) + rowBuffer);
+            const after = Math.min(rowCount, Math.max(firstVisible + 1, afterVisible) + rowBuffer);
             const top = physicalTop - logicalTop + first * rowHeight;
             windowRows.style.top = `${top}px`;
             if (compressed) windowRows.style.maxHeight = `${physicalHeight - top}px`;
 
             const firstSlice = Math.floor(Math.max(0, firstVisible - dataBuffer) / sliceSize) * sliceSize;
-            const afterSlice = Math.min(search.rows, Math.max(firstVisible + 1, afterVisible) + dataBuffer);
+            const afterSlice = Math.min(rowCount, Math.max(firstVisible + 1, afterVisible) + dataBuffer);
             for (const key of cache.keys()) if (key < firstSlice || key >= afterSlice) cache.delete(key);
             for (const key of errors.keys()) if (key < firstSlice || key >= afterSlice) errors.delete(key);
             for (const [key, controller] of pending) {
@@ -330,7 +333,7 @@
                 }
                 const current = rendered.get(index);
                 const pinned = row?.name !== undefined && index <= lastPinned;
-                const target = index === targetLine && row?.line === targetLine;
+                const target = row?.line === targetLine;
                 if (current && current.row === row) {
                     if (pinned !== current.pinned) {
                         current.node.style.visibility = pinned ? "hidden" : "";
